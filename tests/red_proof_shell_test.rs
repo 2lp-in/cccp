@@ -162,13 +162,20 @@ fn test_run_shell_test_exit_codes() {
 fn write_script(dir: &Path, rel: &str, content: &str) {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("criar diretório pai");
+    }
     fs::write(&path, content).expect("escrever script");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
 }
 
 #[cfg(not(unix))]
 fn write_script(dir: &Path, rel: &str, content: &str) {
-    fs::write(dir.join(rel), content).expect("escrever script");
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("criar diretório pai");
+    }
+    fs::write(&path, content).expect("escrever script");
 }
 
 // ---------- Ciclo dirigido pelo binário (fixture shell) ----------

@@ -562,6 +562,155 @@ fn run_single_test(root: &Path, name: &str) -> bool {
     }
 }
 
+/// Project stack for the executable red proof (spec-207 per-stack form,
+/// defined in lunokhod#38). Detection is deterministic, in this order: a
+/// root `Cargo.toml` decides for Rust; otherwise executable files under
+/// `tests/` make the project Shell; anything else is unsupported and is
+/// refused by name — never silence, never an empty approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectStack {
+    Rust,
+    Shell,
+    Unsupported(String),
+}
+
+/// Pure stack classification from detection markers: Cargo.toml wins over
+/// shell tests; a known other-stack marker names the unsupported stack.
+pub fn detect_stack_from_markers(
+    cargo_toml: bool,
+    shell_tests: bool,
+    other_marker: Option<&str>,
+) -> ProjectStack {
+    if cargo_toml {
+        return ProjectStack::Rust;
+    }
+    if shell_tests {
+        return ProjectStack::Shell;
+    }
+    ProjectStack::Unsupported(other_marker.unwrap_or("desconhecida").to_string())
+}
+
+/// Names the stack detected from well-known root markers of stacks that
+/// have no red-proof form yet (used by the ERR_RED_PROOF_UNSUPPORTED
+/// refusal, which must name what was detected).
+fn detect_other_stack_marker(root: &Path) -> Option<&'static str> {
+    if root.join("package.json").exists() {
+        Some("node")
+    } else if root.join("go.mod").exists() {
+        Some("go")
+    } else if root.join("pyproject.toml").exists() || root.join("setup.py").exists() {
+        Some("python")
+    } else if root.join("composer.json").exists() {
+        Some("php")
+    } else {
+        None
+    }
+}
+
+/// True when `name` has the shell-form test shape: a non-empty path under
+/// `tests/` (a shell test is named by its repo-relative path).
+pub fn is_shell_test_name(name: &str) -> bool {
+    name.starts_with("tests/") && name.len() > "tests/".len()
+}
+
+/// Extracts the paths of files under `tests/` added or modified in a
+/// `git diff` patch text (the `+++ b/<path>` side). Deletions are excluded:
+/// their `+++` line points at `/dev/null`.
+pub fn extract_shell_test_paths_from_diff(diff: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            let path = path.trim();
+            if path.starts_with("tests/") && !paths.iter().any(|p| p == path) {
+                paths.push(path.to_string());
+            }
+        }
+    }
+    paths
+}
+
+/// Parses one `git ls-files -s` output line (`<mode> <sha> <stage>\t<path>`)
+/// into (mode, path).
+pub fn parse_index_mode(line: &str) -> Option<(String, String)> {
+    let (meta, path) = line.split_once('\t')?;
+    let mode = meta.split_whitespace().next()?;
+    if path.trim().is_empty() {
+        return None;
+    }
+    Some((mode.to_string(), path.trim().to_string()))
+}
+
+/// True when a git index mode is the executable regular-file mode.
+pub fn is_executable_mode(mode: &str) -> bool {
+    mode == "100755"
+}
+
+/// Mode of a path in the git index (e.g. "100755"), if the path is indexed.
+fn index_mode_of(dir: Option<&Path>, path: &str) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["ls-files", "-s", "--", path]);
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .next()
+        .and_then(parse_index_mode)
+        .map(|(mode, _)| mode)
+}
+
+/// True when the staged (indexed) version of `path` is executable.
+fn is_staged_executable(dir: Option<&Path>, path: &str) -> bool {
+    index_mode_of(dir, path)
+        .map(|m| is_executable_mode(&m))
+        .unwrap_or(false)
+}
+
+/// True when the git index holds at least one executable file under
+/// `tests/` — the deterministic shell-project signal of the spec-207 form.
+fn repo_has_shell_tests(dir: Option<&Path>) -> bool {
+    let mut cmd = Command::new("git");
+    cmd.args(["ls-files", "-s", "--", "tests/"]);
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    let out = match cmd.output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(parse_index_mode)
+        .any(|(mode, _)| is_executable_mode(&mode))
+}
+
+/// Classifies the project stack from the repository itself (Cargo.toml on
+/// disk, executable tests in the index, other-stack markers on disk).
+fn classify_project_stack(dir: Option<&Path>) -> ProjectStack {
+    let root = dir.unwrap_or(Path::new("."));
+    if root.join("Cargo.toml").exists() {
+        return ProjectStack::Rust;
+    }
+    detect_stack_from_markers(
+        false,
+        repo_has_shell_tests(dir),
+        detect_other_stack_marker(root),
+    )
+}
+
+/// Runs one shell test directly by path in `root`; true only when the
+/// process exits 0. A missing or non-executable file proves nothing green.
+pub fn run_shell_test(root: &Path, rel_path: &str) -> bool {
+    match Command::new(root.join(rel_path)).current_dir(root).output() {
+        Ok(o) => o.status.success(),
+        Err(_) => false,
+    }
+}
+
 /// Executes the Phase 4 red proof: copies the staged test files into a
 /// temporary worktree at HEAD (the previous tree), runs each new test there
 /// and demands at least one failure.
@@ -696,22 +845,154 @@ fn execute_red_proof(
     })
 }
 
+/// Executes the Phase 4 red proof for a shell project (spec-207 shell
+/// form): copies the staged files under `tests/` into a temporary worktree
+/// at HEAD (the previous tree), runs each new/changed executable test
+/// directly by path there and demands at least one exit ≠ 0.
+fn execute_red_proof_shell(
+    dir: Option<&Path>,
+    test_paths: &[String],
+    staged_files: &[String],
+    theme: &Theme,
+) -> Result<RedProofRecord, String> {
+    let head_full = get_head_sha(dir)?;
+    let pre_sha: String = head_full.chars().take(12).collect();
+
+    // Arquivos staged sob tests/ (testes e fixtures de apoio) são copiados
+    // na versão staged para o worktree da árvore anterior.
+    let support_files: Vec<String> = staged_files
+        .iter()
+        .filter(|f| f.starts_with("tests/"))
+        .cloned()
+        .collect();
+
+    let tmp = tempfile::tempdir()
+        .map_err(|e| format!("Falha ao criar diretório temporário da prova: {}", e))?;
+    let wt_path = tmp.path().join("red-proof-wt");
+
+    let mut add_cmd = Command::new("git");
+    add_cmd.args([
+        "worktree",
+        "add",
+        "--detach",
+        &wt_path.to_string_lossy(),
+        "HEAD",
+    ]);
+    if let Some(d) = dir {
+        add_cmd.current_dir(d);
+    }
+    let add_out = add_cmd
+        .output()
+        .map_err(|e| format!("Falha ao criar worktree da prova: {}", e))?;
+    if !add_out.status.success() {
+        return Err(format!(
+            "Falha ao criar worktree da prova em HEAD: {}",
+            String::from_utf8_lossy(&add_out.stderr).trim()
+        ));
+    }
+
+    let proof_result = (|| -> Result<Vec<String>, String> {
+        for file in &support_files {
+            let mut cmd = Command::new("git");
+            cmd.args(["show", &format!(":{}", file)]);
+            if let Some(d) = dir {
+                cmd.current_dir(d);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| format!("Falha ao ler '{}' do stage: {}", file, e))?;
+            if !out.status.success() {
+                return Err(format!("Falha ao ler '{}' do stage", file));
+            }
+            let dest = wt_path.join(file);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Falha ao criar diretório no worktree: {}", e))?;
+            }
+            fs::write(&dest, &out.stdout)
+                .map_err(|e| format!("Falha ao copiar '{}' para o worktree: {}", file, e))?;
+            // A cópia perde o bit executável: restaura o modo do índice.
+            #[cfg(unix)]
+            if is_staged_executable(dir, file) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let mut failed: Vec<String> = Vec::new();
+        for path in test_paths {
+            if run_shell_test(&wt_path, path) {
+                println!("  Red-Proof: '{}' PASSOU na árvore anterior (verde)", path);
+            } else {
+                println!(
+                    "  Red-Proof: '{}' FALHOU na árvore anterior (vermelho ✓)",
+                    path
+                );
+                failed.push(path.clone());
+            }
+        }
+        Ok(failed)
+    })();
+
+    // Limpeza do worktree em todos os caminhos.
+    let mut rm_cmd = Command::new("git");
+    rm_cmd.args(["worktree", "remove", "--force", &wt_path.to_string_lossy()]);
+    if let Some(d) = dir {
+        rm_cmd.current_dir(d);
+    }
+    let _ = rm_cmd.output();
+    let mut prune_cmd = Command::new("git");
+    prune_cmd.args(["worktree", "prune"]);
+    if let Some(d) = dir {
+        prune_cmd.current_dir(d);
+    }
+    let _ = prune_cmd.output();
+
+    let failed = proof_result?;
+    if failed.is_empty() {
+        return Err(format!(
+            "ERR_RED_PROOF_BORN_GREEN: todos os {} teste(s) novo(s) já passam na árvore anterior ({}). Teste que nasce verde não prova nada — ajuste o teste para falhar antes da implementação.",
+            test_paths.len(),
+            theme.cyan(&pre_sha)
+        ));
+    }
+
+    Ok(RedProofRecord {
+        pre_sha,
+        total: test_paths.len(),
+        failed,
+    })
+}
+
 /// Phase 5 gate: validates the ph4 trailer from history and re-runs every
 /// test that was red, demanding all of them green on the current tree.
+/// Rust projects re-run via `cargo test`; shell projects (trailer names
+/// are paths under `tests/`, no root Cargo.toml) re-run each path directly
+/// — a shell suite name is never a cargo filter (e2e#108 episode).
 fn verify_phase5_green_gate(dir: Option<&Path>) -> Result<RedProofRecord, String> {
     let root = dir.unwrap_or(Path::new("."));
-    if !root.join("Cargo.toml").exists() {
-        return Err(
-            "ERR_RED_PROOF_UNSUPPORTED: a conferência da fase 5 está implementada apenas para projetos Rust (Cargo.toml na raiz). Consulte docs/spec-207-prova-de-vermelho-fase-4.md."
-                .to_string(),
-        );
-    }
     let history = get_branch_history_with_parents(dir, "main");
     let (_, record) = locate_red_proof(&history)?;
 
+    let cargo = root.join("Cargo.toml").exists();
+    let shell_form = !record.failed.is_empty()
+        && record.failed.iter().all(|n| is_shell_test_name(n));
+    if !cargo && !shell_form {
+        let stack = detect_other_stack_marker(root).unwrap_or("desconhecida");
+        return Err(format!(
+            "ERR_RED_PROOF_UNSUPPORTED: a conferência da fase 5 não tem forma definida para a stack detectada '{}' (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
+            stack
+        ));
+    }
+
     let mut still_red: Vec<String> = Vec::new();
     for name in &record.failed {
-        if run_single_test(root, name) {
+        let passed = if shell_form && !cargo {
+            run_shell_test(root, name)
+        } else {
+            run_single_test(root, name)
+        };
+        if passed {
             println!("  Red-Proof: '{}' agora passa (verde ✓)", name);
         } else {
             println!("  Red-Proof: '{}' AINDA falha na árvore atual", name);
@@ -1352,19 +1633,49 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                     return Some(ExitCode::FAILURE);
                 }
             };
-            let names = extract_test_names_from_diff(&diff_text);
-            if names.is_empty() {
-                eprintln!(
-                    "{}: ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
-                    theme.red_bold("Prova de Vermelho Barrada")
-                );
-                return Some(ExitCode::FAILURE);
-            }
-            println!(
-                "  Executando Prova de Vermelho contra a árvore anterior ({} teste(s))...",
-                names.len()
-            );
-            match execute_red_proof(dir, &names, &staged_files, theme) {
+            // Semântica por stack da spec-207 (forma em lunokhod#38): a
+            // detecção é determinística e cada forma executa a sua prova.
+            let proof_result = match classify_project_stack(dir) {
+                ProjectStack::Rust => {
+                    let names = extract_test_names_from_diff(&diff_text);
+                    if names.is_empty() {
+                        eprintln!(
+                            "{}: ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
+                            theme.red_bold("Prova de Vermelho Barrada")
+                        );
+                        return Some(ExitCode::FAILURE);
+                    }
+                    println!(
+                        "  Executando Prova de Vermelho contra a árvore anterior ({} teste(s))...",
+                        names.len()
+                    );
+                    execute_red_proof(dir, &names, &staged_files, theme)
+                }
+                ProjectStack::Shell => {
+                    let test_paths: Vec<String> =
+                        extract_shell_test_paths_from_diff(&diff_text)
+                            .into_iter()
+                            .filter(|p| is_staged_executable(dir, p))
+                            .collect();
+                    if test_paths.is_empty() {
+                        eprintln!(
+                            "{}: ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
+                            theme.red_bold("Prova de Vermelho Barrada")
+                        );
+                        return Some(ExitCode::FAILURE);
+                    }
+                    println!(
+                        "  Executando Prova de Vermelho (shell) contra a árvore anterior ({} teste(s))...",
+                        test_paths.len()
+                    );
+                    execute_red_proof_shell(dir, &test_paths, &staged_files, theme)
+                }
+                ProjectStack::Unsupported(stack) => Err(format!(
+                    "ERR_RED_PROOF_UNSUPPORTED: a stack detectada '{}' ainda não tem forma de prova de vermelho executável definida (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
+                    stack
+                )),
+            };
+            match proof_result {
                 Ok(record) => {
                     println!(
                         "  {} Prova registrada: {} de {} teste(s) vermelhos na árvore anterior.",
