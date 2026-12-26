@@ -37,6 +37,23 @@ fn test_detect_stack_shell_without_cargo_with_executable_tests() {
 }
 
 #[test]
+fn test_detect_stack_cargo_wins_even_without_shell_tests() {
+    assert_eq!(
+        detect_stack_from_markers(true, false, None),
+        ProjectStack::Rust
+    );
+}
+
+#[test]
+fn test_detect_stack_shell_wins_over_other_stack_marker() {
+    assert_eq!(
+        detect_stack_from_markers(false, true, Some("node")),
+        ProjectStack::Shell,
+        "sem Cargo.toml, executáveis sob tests/ definem shell mesmo com marcador de outra stack"
+    );
+}
+
+#[test]
 fn test_detect_stack_unsupported_names_detected_stack() {
     assert_eq!(
         detect_stack_from_markers(false, false, Some("node")),
