@@ -10,6 +10,36 @@ novos falham contra a árvore anterior, mas nada executa essa prova nem deixa
 registro conferível. Um teste que já nasce verde (não prova nada) atravessa o
 ciclo sem barreira, e a fase 5 não confere que os mesmos testes ficaram verdes.
 
+## Semântica por stack (cccp#236, forma definida em lunokhod#38)
+
+A prova é executável **por tipo de projeto**, com detecção determinística,
+nesta ordem, sem heurística de conteúdo:
+
+1. **Rust** — existe `Cargo.toml` na raiz. Vale a forma original desta spec
+   (extração de nomes de `#[test]`, execução via `cargo test`), inalterada.
+2. **Shell** — não existe `Cargo.toml` na raiz **e** há arquivos executáveis
+   sob `tests/` envolvidos no ciclo. Vale a forma shell:
+   - **teste** é cada arquivo **executável** sob `tests/`, nomeado pelo seu
+     caminho relativo à raiz (ex.: `tests/contrato.sh`; subdiretórios valem);
+   - **fase 4**: os testes novos/alterados do stage são copiados (versão
+     staged) para o worktree da árvore anterior e executados **diretamente
+     pelo caminho**; **vermelho = código de saída ≠ 0**; pelo menos um
+     vermelho é exigido, senão `ERR_RED_PROOF_BORN_GREEN`; nenhum teste
+     identificável → `ERR_RED_PROOF_NO_TESTS`;
+   - o trailer `Red-Proof:` é o mesmo da forma Rust, com `failed=` listando
+     os **caminhos** que saíram ≠ 0;
+   - **fase 5**: os testes de `failed=` são executados diretamente pelo
+     caminho na árvore atual e devem sair **0**; algum ≠ 0 →
+     `ERR_RED_PROOF_STILL_RED` nomeando os que falham. Nome de suíte shell
+     **nunca** é reexecutado como filtro de `cargo test`.
+3. **Não suportado** — nenhum dos dois: `ERR_RED_PROOF_UNSUPPORTED`
+   nomeando a stack detectada (marcadores conhecidos: `package.json` →
+   node, `go.mod` → go, `pyproject.toml` → python, `composer.json` → php;
+   sem marcador, "desconhecida"). Nunca silêncio, nunca aprovação vazia.
+
+A precedência é parte da forma: `Cargo.toml` na raiz decide por Rust mesmo
+que existam scripts sob `tests/`.
+
 ## Desenho
 
 ### Fase 4 (commit `-p 4`) — prova executada
@@ -63,9 +93,11 @@ ph4 com trailer, `pre` bate com o pai do ph4 e existe commit ph5 posterior.
 
 ## Fronteiras e decisões
 
-- **Executor suportado**: projetos Rust (`cargo test`). Sem `Cargo.toml` na
-  raiz, a prova não é executável e o commit de fase 4/5 é recusado com
-  `ERR_RED_PROOF_UNSUPPORTED` apontando esta spec — nunca silêncio.
+- **Executores suportados**: projetos Rust (`cargo test`) e projetos shell
+  (execução direta dos arquivos executáveis sob `tests/`), conforme a
+  semântica por stack acima. Projeto de stack sem forma definida é recusado
+  com `ERR_RED_PROOF_UNSUPPORTED` nomeando a stack detectada — nunca
+  silêncio.
 - **`--force` continua sendo a válvula documentada** do ciclo: pula os
   portões de fase (inclusive este), como já faz com as demais travas.
 - **Commits `chore`/`ci`/`build`** seguem isentos (não têm fase 4/5).
