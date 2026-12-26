@@ -975,8 +975,8 @@ fn verify_phase5_green_gate(dir: Option<&Path>) -> Result<RedProofRecord, String
     let (_, record) = locate_red_proof(&history)?;
 
     let cargo = root.join("Cargo.toml").exists();
-    let shell_form = !record.failed.is_empty()
-        && record.failed.iter().all(|n| is_shell_test_name(n));
+    let shell_form =
+        !record.failed.is_empty() && record.failed.iter().all(|n| is_shell_test_name(n));
     if !cargo && !shell_form {
         let stack = detect_other_stack_marker(root).unwrap_or("desconhecida");
         return Err(format!(

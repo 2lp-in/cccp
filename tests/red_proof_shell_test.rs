@@ -168,7 +168,10 @@ fn test_run_shell_test_exit_codes() {
     write_script(dir, "tests/ok.sh", "#!/bin/sh\nexit 0\n");
     write_script(dir, "tests/falha.sh", "#!/bin/sh\nexit 3\n");
     assert!(run_shell_test(dir, "tests/ok.sh"), "saída 0 é verde");
-    assert!(!run_shell_test(dir, "tests/falha.sh"), "saída ≠ 0 é vermelho");
+    assert!(
+        !run_shell_test(dir, "tests/falha.sh"),
+        "saída ≠ 0 é vermelho"
+    );
     assert!(
         !run_shell_test(dir, "tests/inexistente.sh"),
         "script ausente não prova verde"
