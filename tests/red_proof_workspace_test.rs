@@ -58,6 +58,14 @@ fn test_manifest_member_pointer_is_not_workspace() {
 }
 
 #[test]
+fn test_manifest_workspace_non_table_value_is_not_workspace() {
+    // A chave de topo precisa ser a TABELA [workspace]; um valor escalar
+    // homônimo não declara workspace nenhum.
+    let text = "workspace = \"raiz\"\n";
+    assert!(!manifest_declares_workspace(text));
+}
+
+#[test]
 fn test_manifest_garbage_or_empty_is_not_workspace() {
     assert!(!manifest_declares_workspace(""));
     assert!(!manifest_declares_workspace("isto não é toml [["));
@@ -278,6 +286,45 @@ fn test_workspace_member_still_red_bars_ph5() {
         out
     );
     assert_eq!(git(dir, &["rev-parse", "HEAD"]), ph4_sha);
+}
+
+#[test]
+fn test_workspace_root_package_test_also_proven() {
+    let (tmp, _ph3_sha) = workspace_fixture("raiz");
+    let dir = tmp.path();
+
+    // O universo --workspace inclui o pacote raiz: um teste dele,
+    // registrado na ph4, também é provado nos dois lados — a correção
+    // não pode trocar "só a raiz" por "só os membros".
+    write_file(
+        dir,
+        "tests/dobro_raiz_test.rs",
+        "#[test]\nfn test_dobro_raiz() {\n    assert_eq!(raiz::dobro(4), 8);\n}\n",
+    );
+    git(dir, &["add", "tests/dobro_raiz_test.rs"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste do dobro na raiz"]);
+    assert!(ok, "ph4 com teste da raiz deve avançar: {}", out);
+    let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
+    let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
+    assert!(
+        ph4_msg.contains("failed=test_dobro_raiz"),
+        "trailer deve listar o teste da raiz: {}",
+        ph4_msg
+    );
+
+    write_file(
+        dir,
+        "src/lib.rs",
+        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn dobro(x: i32) -> i32 {\n    x * 2\n}\n",
+    );
+    git(dir, &["add", "src/lib.rs"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "5", "implementa o dobro na raiz"]);
+    assert!(
+        ok,
+        "ph5 com teste da raiz verde no workspace deve avançar: {}",
+        out
+    );
+    assert_ne!(git(dir, &["rev-parse", "HEAD"]), ph4_sha);
 }
 
 /// Fixture: workspace virtual — a raiz só declara `[workspace]`, sem
