@@ -29,6 +29,11 @@ edition = "2021"
 
 #[test]
 fn test_sync_workspace_members_cargo_toml() {
+    // Spec 255: membros de workspace são donos das próprias versões e NÃO
+    // são carimbados com a versão do repo. Esta fixture (raiz virtual, sem
+    // [package] nem [workspace.package]) não tem manifesto dono da versão
+    // do repo, então nada muda. Antes da spec-255 este teste afirmava o
+    // comportamento defeituoso (membros carimbados); foi reescrito.
     let dir = tempdir().unwrap();
     let root_cargo = dir.path().join("Cargo.toml");
     fs::write(
@@ -48,34 +53,28 @@ resolver = "2"
     fs::create_dir_all(&core_dir).unwrap();
     fs::create_dir_all(&tui_dir).unwrap();
 
-    fs::write(
-        core_dir.join("Cargo.toml"),
-        r#"[package]
+    let core_original = r#"[package]
 name = "pult-core"
 version = "0.1.0-dev.1"
 edition = "2021"
-"#,
-    )
-    .unwrap();
+"#;
+    fs::write(core_dir.join("Cargo.toml"), core_original).unwrap();
 
-    fs::write(
-        tui_dir.join("Cargo.toml"),
-        r#"[package]
+    let tui_original = r#"[package]
 name = "pult"
 version = "0.1.0-dev.1"
 edition = "2021"
-"#,
-    )
-    .unwrap();
+"#;
+    fs::write(tui_dir.join("Cargo.toml"), tui_original).unwrap();
 
     let updated = sync_cargo_toml_versions(dir.path(), "0.1.0-dev.239").unwrap();
-    assert_eq!(updated.len(), 2);
+    assert!(updated.is_empty());
 
     let core_content = fs::read_to_string(core_dir.join("Cargo.toml")).unwrap();
-    assert!(core_content.contains("version = \"0.1.0-dev.239\""));
+    assert_eq!(core_content, core_original);
 
     let tui_content = fs::read_to_string(tui_dir.join("Cargo.toml")).unwrap();
-    assert!(tui_content.contains("version = \"0.1.0-dev.239\""));
+    assert_eq!(tui_content, tui_original);
 }
 
 #[test]
