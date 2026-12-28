@@ -451,6 +451,12 @@ pub fn parse_red_proof_trailer(message: &str) -> Option<RedProofRecord> {
     None
 }
 
+/// Characters that may separate the class token from the behavior
+/// identification in an `Aceite-Classe:` declaration line.
+fn is_aceite_separator(c: char) -> bool {
+    c.is_whitespace() || c == '-' || c == '—' || c == ':'
+}
+
 /// Parses the class declaration of the red-exemption class (cccp#249) from
 /// a commit message: a body line `Aceite-Classe: aceite-sobre-comportamento-entregue
 /// <identification of the delivered behavior>`. Returns the identification
@@ -464,14 +470,10 @@ pub fn parse_aceite_class_declaration(message: &str) -> Option<String> {
             let after = rest.strip_prefix(ACEITE_CLASS_TOKEN)?;
             // The token must end at a boundary (end, whitespace or a
             // separator) — a longer glued word is another token.
-            if !after.is_empty()
-                && !after.starts_with(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == ':')
-            {
+            if !after.is_empty() && !after.starts_with(is_aceite_separator) {
                 return None;
             }
-            let identification = after
-                .trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == ':')
-                .trim();
+            let identification = after.trim_start_matches(is_aceite_separator).trim();
             if identification.is_empty() {
                 return None;
             }
@@ -573,9 +575,7 @@ pub fn verify_red_proof_from_history(commits: &[HistoryCommit]) -> Result<RedPro
 
 /// Locates the most recent ph4 commit in a newest-first history and validates
 /// its acceptance proof trailer (cccp#249) against the commit's real parent.
-fn locate_aceite_proof(
-    commits: &[HistoryCommit],
-) -> Result<(usize, AceiteProofRecord), String> {
+fn locate_aceite_proof(commits: &[HistoryCommit]) -> Result<(usize, AceiteProofRecord), String> {
     let ph4_idx = commits
         .iter()
         .position(|c| c.message.contains("- ph4)"))
