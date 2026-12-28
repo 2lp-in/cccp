@@ -1,5 +1,121 @@
 # Changelog
 
+## [3.3.0] - 2026-12-28
+
+### Features
+- sync de manifestos respeita membros de workspace (closes #255 - ph9)
+- **semver:** sync de manifestos respeita membros de workspace (spec-255) (ref #255 - ph5)
+- reconhecer a classe de isenção de vermelho do gost#112 na guarda da spec-207
+- guarda da spec-207 reconhece a classe de isenção do gost#112 (declaração, Aceite-Proof e efeito em cadeia na ph5) (ref #249 - ph5)
+- publicação dupla no release (closes #210)
+- Publicação dupla executada pelo rito de release do cccp, conforme a política dos tickets lumen/gost#63 e lumen/gost#64 e as emendas 14989, 15059 e 15068 deste ticket. Resumo: o `cccp tag --publish`, selada a tag, executa o plano de publicação do canal Stable — sempre o registro Cargo da Gambi com o nome interno e, para a crate declarada pública em `[package.metadata.cccp] public-name`, também o crates.io com o nome público e o manifesto reescrito apenas na cópia do artefato. Crate interna ou sem declaração nunca toca o crates.io, e não existe canal beta: prerelease é só a dev automática, que vive só na Gambi. Solução: em `src/release.rs`, a declaração é lida do manifesto pela função pura `manifest_dual_publish_declaration` (public-name presente declara pública; `internal = true` declara interna; os dois juntos falham rápido com `ERR_DUAL_PUBLISH_CONFLICTING_DECLARATION`); `plan_dual_publish(manifesto, canal)` monta os passos sem I/O — Dev rende um passo só (Gambi, nome interno, manifesto original) e Stable rende Gambi mais, se pública, crates.io, recusando versão pré-estável ou com metadado de build com `ERR_DUAL_PUBLISH_PRERELEASE_IN_STABLE`; `rewrite_manifest_for_crates_io` troca `package.name` pelo nome público e remove `registry = "gambi"` de todas as tabelas de dependência (preservando registros estrangeiros, `[[bin]]` e o restante), operando só sobre o texto da cópia materializada por `materialize_publish_copy` (cópia sem `.git` e sem `target`, removida ao fim do passo); `execute_publish_plan` roda os passos com um executor injetável, nomeando o registro de cada passo no log e abortando com o registro nomeado em caso de falha; o executor de produção `cargo_publish_runner` roda `cargo publish --registry gambi` no repo e `cargo publish` na cópia, com credenciais do ambiente (escrita em registro é ato credenciado, SPEC §10.7). A integração é a etapa final do `execute_release_tag` atrás de `ReleaseTagOptions.publish`, exposta como `cccp tag --publish` (`TagArgs.publish` em `src/cli.rs`, repassada em `src/main.rs`); falha de publicação pós-tag é reportada como tal, sem desfazer nem culpar a tag. Decisões Recusadas: publicar antes do commit e da tag da release — exigiria `--allow-dirty` sobre manifestos ainda por sincronizar e poderia publicar uma versão cujo selo falhasse em seguida; o rito é em duas etapas com o operador, e o publish entra como etapa final nomeada. Publicar a dev a partir do cccp — quem publica a dev é o Kombinat sob despacho do Gossnab (SPEC §10.6; gossnab#94 e kombinat#58); o cccp entrega a política como plano puro, e o canal Dev provado nunca inclui o crates.io. Inferir interno × público por heurística (presença de binário, nome, visibilidade do repo) — o critério é de desenho do projeto e a ferramenta não o adivinha: sem declaração, o default seguro é só Gambi, com a omissão explícita na spec. Canal beta manual (`--beta`, sufixo `-beta.N`) — recusado pela decisão registrada na emenda 15059: prerelease é só a dev automática do próprio cccp. Validação: prova de vermelho da fase 4 executada pelo portão do cccp#207 (trailer `Red-Proof: pre=8cfb86e3444b tests=11` no commit da fase 4, com os 11 testes nomeados falhando na árvore anterior); suíte `tests/dual_publish_test.rs` com 17 testes verdes (plano dev e estável, declaração conflitante, pré-estável e metadado de build recusados, reescrita preservando binário e registro estrangeiro, execução com executor falso provando ordem Gambi → crates.io, cópia sem `target`, manifesto original byte a byte intacto e falha nomeando o registro); suítes vizinhas verdes (`release_dev_guard_test` 12, `release_tag_changelog_test` 4, com os dois literais de `ReleaseTagOptions` atualizados para o campo novo); `cargo fmt --check` limpo; `cargo clippy --all-targets -- -D warnings` limpo; `./combine.sh` da regra da casa sai 0 (detecta a arquitetura Rust e não age). Ressalva registrada: a suíte completa local tem 8 falhas em `tests/act_test.rs` (gate de CI via act/Docker, indisponível nesta VM) — conferidas idênticas (7 verdes, 8 vermelhos) numa árvore limpa da main 1849f98, portanto pré-existentes e fora deste diff; o veredito vinculante é a CI hermética da forja. Nenhuma publicação real foi executada neste ciclo: a escrita em registro é ato credenciado e a prova aqui é o plano e a execução com executor falso. Spec permanente em `docs/spec-210-publicacao-dupla-release.md` e a flag documentada em `docs/commands.md`. (closes #210 - ph9)
+- **release:** publicacao dupla no release: plano, reescrita e execucao (ref #210 - ph5)
+- trava de merge: integracao de branches e ato exclusivo da forja (closes #212 - ph9)
+- testes legados de governanca ajustados ao contrato de merge exclusivo da forja (ref #212 - ph8)
+- hygiene: fmt e clippy limpos; commands.md marca o cccp merge como desativado (ref #212 - ph8)
+- mutacao da trava de merge: 4 mutantes mortos (codigo, branch da trava, epic finish, exit code) (ref #212 - ph7)
+- trava de merge: cccp merge e epic finish recusam, inbox accept recusa na main (ref #212 - ph5)
+- testes da trava de merge: recusa do merge, do epic finish e do inbox accept na main (ref #212 - ph4)
+- spec da trava do cccp merge: integracao exclusiva da forja (ref #212 - ph3)
+- guarda de release contra dependencia interna em versao dev (closes #211 - ph9)
+- hygiene: fmt e clippy limpos na guarda de release (ref #211 - ph8)
+- mutacao da guarda de release: 4 mutantes mortos (prerelease, registro, ordem, guarda desligada) (ref #211 - ph7)
+- guarda de release: recusa app Rust com dependencia interna dev, antes de qualquer efeito (ref #211 - ph5)
+- testes da guarda de release contra dependencia dev (ref #211 - ph4)
+- spec da guarda de release contra dependencia dev (ref #211 - ph3)
+- contrato do start para o Dia Zero: repo vazio, erros distintos e parametros de forja (closes #209 - ph9)
+- hygiene: fmt e clippy limpos, doc comment do handle_start restaurada (ref #209 - ph8)
+- mutacao do contrato do start: 4 mutantes mortos (ticket aberto, 404, par de parametros, HEAD nao nascida) (ref #209 - ph7)
+- start compativel com o Dia Zero: repo vazio, erros distintos e parametros --forge/--repo (ref #209 - ph5)
+- testes do contrato do start no Dia Zero: unidade e repo vazio (ref #209 - ph4)
+- spec e contrato do cccp start para o Dia Zero (ref #209 - ph3)
+- guarda de fase 7 obrigatoria no fechamento para fix e dominio (closes #208 - ph9)
+- hygiene: fmt e clippy limpos, doc comment do handle_commit restaurada (ref #208 - ph8)
+- mutacao da guarda de fase 7: 4 mutantes mortos (tipo, dominio, sufixo, prefixo lib) (ref #208 - ph7)
+- guarda de fase 7 obrigatoria no fechamento: fix ou diff em dominio exigem commit ph7 (ref #208 - ph5)
+- testes da guarda de fase 7 obrigatoria: unidade e ciclo de fechamento (ref #208 - ph4)
+- spec da guarda de fase 7 obrigatoria no fechamento (ref #208 - ph3)
+- prova de vermelho executada na fase 4 com registro verificavel (closes #207 - ph9)
+- testes de mutacao da prova de vermelho: 5 mutantes mortos (ordem, divergencia, gate de hunk, 0-passed, failed vazio) (ref #207 - ph7)
+- extrai test_run_proves_pass como funcao pura de decisao do resultado (ref #207 - ph6)
+- motor da prova de vermelho: extracao de testes, worktree em HEAD, trailer e portao da fase 5 (ref #207 - ph5)
+- testes da prova de vermelho: extracao, trailer, historico e ciclo e2e (ref #207 - ph4)
+- docs(spec): prova de vermelho executada na fase 4 e trailer verificavel (ref #207 - ph3)
+
+### Bug Fixes
+- **ddtdd:** higiene do ciclo: fmt limpo e lockfile na versão do ciclo (ref #251 - ph8)
+- **ddtdd:** guarda decide a forma pelo conteúdo do ciclo e prova o híbrido (ref #251 - ph5)
+- higiene do ciclo: fmt e clippy limpos, lockfile na versão do ciclo (ref #249 - ph8)
+- **redproof:** guarda da spec-207 executa a forma shell da prova de vermelho (ref #236 - ph5)
+- **ci:** notify publica o manifesto com --repo explícito, sem depender de contexto git
+- cccp commit avança VERSION sem depender de hook (closes #228 - ph9)
+- caminho de commit executa o núcleo de avanço de VERSION compartilhado com o hook (ref #228 - ph5)
+- start classifica 404 da forja como ERR_START_TICKET_NOT_FOUND (closes #216 - ph9)
+- hygiene: fmt, clippy limpos e suite sem regressao na classificacao do 404 (ref #216 - ph8)
+- mutacao da classificacao de 404: 4 mutantes mortos (ramo ureq, codigo 500, && no lugar de ||, true incondicional) (ref #216 - ph7)
+- start classifica 404 da forja como ticket nao encontrado: normalizacao no transporte e classificador tolerante (ref #216 - ph5)
+- testes do 404 do transporte no start: formato real do ureq classifica como nao encontrado (ref #216 - ph4)
+- spec da classificacao do 404 da forja no start: normalizar no transporte e reconhecer os dois formatos (ref #216 - ph3)
+- finalize platform CA trust for forge HTTPS (closes #205 - ph9)
+- trust platform CA store and use Bearer auth on forges (ref #205 - ph5)
+
+### Refactoring
+- **semver:** extrai contains_glob e deduplica a detecção de glob (ref #255 - ph6)
+- extrair is_aceite_separator na declaração da classe (ref #249 - ph6)
+
+### Documentation
+- **semver:** spec do sync de manifestos em workspace com versionamento independente (ref #255 - ph3)
+- **spec-207:** semântica por stack decide a forma pelo conteúdo do ciclo (ref #251 - ph3)
+- spec da classe de isenção de vermelho do gost#112 (aceite sobre comportamento já entregue) (ref #249 - ph3)
+- **redproof:** spec-207 ganha semantica por stack (shell) (ref #236 - ph3)
+- spec do avanço de VERSION no caminho de commit sem depender de hook (ref #228 - ph3)
+- **release:** especificar publicacao dupla no release (ref #210 - ph3)
+- specify platform CA trust for forge HTTPS (ref #205 - ph3)
+
+### Testing
+- **semver:** mutação do diff: 50 mortos, 4 equivalentes documentados (ref #255 - ph7)
+- **semver:** testes do sync que respeita membros de workspace (spec-255) (ref #255 - ph4)
+- **redproof:** mutação manual da decisão de forma e fronteiras do híbrido (ref #251 - ph7)
+- **redproof:** testes da precedência pelo conteúdo do ciclo (híbrido e misto) (ref #251 - ph4)
+- eliminar mutantes escapados da classe de isenção (fronteiras de declaração, prefixo de pre, ordem de fases e stack não suportada) (ref #249 - ph7)
+- testes da classe de isenção de vermelho (aceite sobre comportamento já entregue) (ref #249 - ph4)
+- **redproof:** mutantes e fronteiras da guarda shell da spec-207 (ref #236 - ph7)
+- **redproof:** testes da forma shell da prova de vermelho (spec-207) (ref #236 - ph4)
+- test(ci): contrato do notify migrado pra OIDC e variáveis do repo (molde gossnab#120/#124) (ref #234 - ph4)
+- mutação manual do diff: 4 mutantes mortos e teste do caminho de falha de avanço (ref #228 - ph7)
+- testes do avanço de VERSION sem hook: commit, close, idempotência e guarda de release (ref #228 - ph4)
+- **release:** mutantes e fronteiras da publicacao dupla (ref #210 - ph7)
+- **release:** testes da publicacao dupla no release (ref #210 - ph4)
+- add failing test for platform CA trust (ref #205 - ph4)
+
+### Maintenance
+- **semver:** sync de manifestos respeita o versionamento independente dos membros do workspace (closes #255 - ph9)' (#263) from feat/255-sync-de-manifestos-respeita-o-versionamento-independente-dos-membros-do-workspace into main
+- Merge remote-tracking branch 'origin/main' into feat/255-sync-de-manifestos-respeita-o-versionamento-independente-dos-membros-do-workspace
+- **semver:** higiene do ciclo: fmt, clippy e suíte conferidos (ref #255 - ph8)
+- **ddtdd:** guarda da spec-207 decide a forma pelo conteúdo do ciclo — repo híbrido (closes #251)' (#259) from fix/251-guarda-da-spec-207-decide-a-forma-pela-raiz-repo-hi into main
+- **ddtdd:** reconhecer a classe de isenção de vermelho do gost#112 (aceite sobre comportamento já entregue) (closes #249 - ph9)' (#256) from feat/249-reconhecer-a-classe-de-isencao-de-vermelho-do-gost-112-aceite-sobre-comportamento-ja into main
+- **redproof:** guarda da spec-207 executa a forma shell da prova de vermelho (ref #236)' (#243) from fix/236-prova-de-vermelho-da-spec-207-so-enxerga-rust-estender-a-guarda-a-projetos-shell into main
+- **redproof:** fmt da guarda shell e dos testes da spec-207 (ref #236 - ph8)
+- **ci:** notify publica o manifesto com --repo explícito (sem contexto git)' (#239) from chore/notify-gh-repo-explicito into main
+- **ci:** CI inteira no GitHub — adoção do molde notify (ref #234)' (#235) from chore/234-remover-forgejo-workflows-checks-so-no-github into main
+- chore(ci): notify via OIDC e variáveis do repo — molde gossnab#120/#124, sem segredo e sem literal de endpoint (ref #234 - ph5)
+- test(ci): contrato dos testes de workflow migrado pra spec-234 — arquivo único no GitHub, publish em release e notify (ref #234 - ph5) (ref #234)
+- chore(ci): CI inteira no GitHub — deploy-banca portado, publish em release, notify do molde gossnab#112 e remoção do workflow da forja (ref #234 - ph5) (ref #234)
+- docs: spec da adoção do molde notify — CI inteira no GitHub, destino do deploy-banca e bloqueio do segredo (ref #234 - ph3) (ref #234)
+- cccp commit avança VERSION sem depender de hook (closes #228)' (#233) from fix/228-cccp-commit-avanca-version-sem-depender-de-hook into main
+- **ci:** espelho de checks no GitHub Actions e imagens gost-ci pelo GHCR (onda 2) (closes #221)' (#222) from chore/221-espelho-de-checks-no-github-actions-e-imagens-gost-ci-pelo-ghcr-onda-2 into main
+- espelho de checks no GitHub Actions e imagens gost-ci pelo GHCR (closes #221 - ph9)
+- **ci:** espelho de checks no GitHub Actions e imagens gost-ci pelo GHCR nos dois workflows (ref #221 - ph5)
+- **ci:** testes de contrato do espelho do GitHub: equivalencia de checks, guarda, sem segredos/publish e imagens pelo GHCR (ref #221 - ph4)
+- **ci:** spec do espelho de checks no GitHub e das imagens gost-ci pelo GHCR (ref #221 - ph3) (ref #221 - ph3)
+- start classifica 404 da forja como ERR_START_TICKET_NOT_FOUND (closes #216)' (#220) from fix/216-start-classifica-404-da-forja-como-err-start-forge-unreachable-em-vez-de-err-start-ticket-not-found into main
+- **release:** fmt, clippy limpo e docs do --publish (ref #210 - ph8)
+- travar cccp merge — merge é ato exclusivo da forja (closes #212)' (#218) from feat/212-travar-cccp-merge-merge-e-ato-exclusivo-da-forja into main
+- guarda de release contra dependência interna dev (closes #211)' (#217) from feat/211-release-recusa-app-rust-com-dependencia-em-versa into main
+- contrato do cccp start para o Dia Zero (closes #209)' (#215) from feat/209-suporte-ao-cccp-start-1-invocado-pelo-gossnab-new-no-dia-zero into main
+- fase 7 obrigatória para fix e domínio nas guardas do fechamento (closes #208)' (#214) from feat/208-fase-7-obrigatoria-para-fix-e-dominio-nas-guardas-do-ciclo into main
+- prova de vermelho no commit da fase 4 e registro verificável (closes #207)' (#213) from feat/207-prova-de-vermelho-no-commit-da-fase-4-e-registro-verifica into main
+
 ## [3.2.2] - 2026-12-07
 
 ### Bug Fixes
