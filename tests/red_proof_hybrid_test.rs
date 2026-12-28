@@ -224,7 +224,11 @@ fn test_hybrid_rust_only_stage_uses_rust_form() {
     );
     git(dir, &["add", "tests/dobro_test.rs"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste do dobro"]);
-    assert!(ok, "ph4 híbrida só-Rust deve avançar pela forma Rust: {}", out);
+    assert!(
+        ok,
+        "ph4 híbrida só-Rust deve avançar pela forma Rust: {}",
+        out
+    );
     let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
     assert!(
         ph4_msg.contains("failed=test_dobro"),
@@ -253,7 +257,11 @@ fn test_mixed_cycle_proves_each_family_on_its_path() {
     write_script(dir, "tests/contrato.sh", "#!/bin/sh\nexit 1\n");
     git(dir, &["add", "tests/dobro_test.rs", "tests/contrato.sh"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "prova mista"]);
-    assert!(ok, "ph4 mista com as duas famílias vermelhas deve avançar: {}", out);
+    assert!(
+        ok,
+        "ph4 mista com as duas famílias vermelhas deve avançar: {}",
+        out
+    );
     let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
     let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
     assert!(
@@ -335,7 +343,11 @@ fn test_mixed_ph5_bars_while_shell_family_still_red() {
     );
     git(dir, &["add", "src/lib.rs"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "5", "so a familia rust"]);
-    assert!(!ok, "ph5 com família shell ainda vermelha deve barrar: {}", out);
+    assert!(
+        !ok,
+        "ph5 com família shell ainda vermelha deve barrar: {}",
+        out
+    );
     assert!(
         out.contains("ERR_RED_PROOF_STILL_RED"),
         "saída deve nomear o erro: {}",
