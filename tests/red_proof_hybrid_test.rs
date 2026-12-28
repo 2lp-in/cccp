@@ -287,6 +287,69 @@ fn test_mixed_cycle_proves_each_family_on_its_path() {
 }
 
 #[test]
+fn test_hybrid_ph4_without_any_family_bars_no_tests() {
+    let (tmp, ph3_sha) = hybrid_fixture("semtestes");
+    let dir = tmp.path();
+    // Stage sem nenhuma família (só código de produção) num repo híbrido:
+    // a recusa é ERR_RED_PROOF_NO_TESTS — a classificação pela raiz não
+    // transforma a ausência de prova em forma Rust vazada.
+    write_file(
+        dir,
+        "src/lib.rs",
+        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn dobro(x: i32) -> i32 {\n    x * 2\n}\n",
+    );
+    git(dir, &["add", "src/lib.rs"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "4", "mudanca sem teste"]);
+    assert!(!ok, "ph4 sem testes deve ser barrado: {}", out);
+    assert!(
+        out.contains("ERR_RED_PROOF_NO_TESTS"),
+        "saída deve nomear o erro: {}",
+        out
+    );
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), ph3_sha);
+}
+
+#[test]
+fn test_mixed_ph5_bars_while_shell_family_still_red() {
+    let (tmp, _ph3_sha) = hybrid_fixture("misto-parcial");
+    let dir = tmp.path();
+
+    write_file(
+        dir,
+        "tests/dobro_test.rs",
+        "#[test]\nfn test_dobro() {\n    assert_eq!(fixture::dobro(3), 6);\n}\n",
+    );
+    write_script(dir, "tests/contrato.sh", "#!/bin/sh\nexit 1\n");
+    git(dir, &["add", "tests/dobro_test.rs", "tests/contrato.sh"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "4", "prova mista"]);
+    assert!(ok, "ph4 mista deve avançar: {}", out);
+    let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
+
+    // ph5 só com a família Rust verde: o espelho por nome roda a suíte
+    // shell pelo caminho, ela segue vermelha → STILL_RED nomeando o
+    // caminho (e não o nome Rust, já verde).
+    write_file(
+        dir,
+        "src/lib.rs",
+        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn dobro(x: i32) -> i32 {\n    x * 2\n}\n",
+    );
+    git(dir, &["add", "src/lib.rs"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "5", "so a familia rust"]);
+    assert!(!ok, "ph5 com família shell ainda vermelha deve barrar: {}", out);
+    assert!(
+        out.contains("ERR_RED_PROOF_STILL_RED"),
+        "saída deve nomear o erro: {}",
+        out
+    );
+    assert!(
+        out.contains("tests/contrato.sh"),
+        "o erro deve nomear a suíte que segue vermelha: {}",
+        out
+    );
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), ph4_sha);
+}
+
+#[test]
 fn test_mixed_cycle_bars_family_born_green() {
     let (tmp, ph3_sha) = hybrid_fixture("misto-verde");
     let dir = tmp.path();
