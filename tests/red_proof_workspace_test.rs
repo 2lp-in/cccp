@@ -69,7 +69,9 @@ fn test_manifest_workspace_non_table_value_is_not_workspace() {
 fn test_manifest_garbage_or_empty_is_not_workspace() {
     assert!(!manifest_declares_workspace(""));
     assert!(!manifest_declares_workspace("isto não é toml [["));
-    assert!(!manifest_declares_workspace("[dependencies]\nserde = \"1\"\n"));
+    assert!(!manifest_declares_workspace(
+        "[dependencies]\nserde = \"1\"\n"
+    ));
 }
 
 // ---------- Universo da execução: argumentos do cargo ----------
@@ -185,11 +187,7 @@ fn test_workspace_member_red_then_green_advances() {
     );
     git(dir, &["add", "crates/membro/tests/dobro_test.rs"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste do dobro no membro"]);
-    assert!(
-        ok,
-        "ph4 com teste de membro vermelho deve avançar: {}",
-        out
-    );
+    assert!(ok, "ph4 com teste de membro vermelho deve avançar: {}", out);
     let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
     let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
     assert!(
@@ -270,11 +268,7 @@ fn test_workspace_member_still_red_bars_ph5() {
     );
     git(dir, &["add", "src/lib.rs"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "5", "sem corrigir o membro"]);
-    assert!(
-        !ok,
-        "ph5 com membro ainda vermelho deve barrar: {}",
-        out
-    );
+    assert!(!ok, "ph5 com membro ainda vermelho deve barrar: {}", out);
     assert!(
         out.contains("ERR_RED_PROOF_STILL_RED"),
         "saída deve nomear o erro: {}",
@@ -373,11 +367,7 @@ fn test_virtual_workspace_member_cycle_advances() {
     );
     git(dir, &["add", "crates/membro/tests/dobro_test.rs"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste do dobro no membro"]);
-    assert!(
-        ok,
-        "ph4 no workspace virtual deve avançar: {}",
-        out
-    );
+    assert!(ok, "ph4 no workspace virtual deve avançar: {}", out);
     let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
     let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
     assert!(
