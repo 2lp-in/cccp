@@ -458,6 +458,11 @@ fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// Verdadeiro se o texto contém caracteres de glob (`*` ou `?`).
+fn contains_glob(text: &str) -> bool {
+    text.contains('*') || text.contains('?')
+}
+
 /// Casamento de um segmento de caminho com um padrão glob simples
 /// (`*` = qualquer sequência, `?` = um caractere), no estilo dos padrões
 /// aceitos em `[workspace].members` do Cargo (ex.: `crates/*`).
@@ -500,7 +505,7 @@ fn expand_workspace_pattern(repo_root: &Path, pattern: &str) -> Vec<PathBuf> {
     let mut current = vec![repo_root.to_path_buf()];
     for seg in segments {
         let mut next = Vec::new();
-        if seg.contains('*') || seg.contains('?') {
+        if contains_glob(seg) {
             for base in &current {
                 if let Ok(entries) = fs::read_dir(base) {
                     for entry in entries.flatten() {
@@ -561,7 +566,7 @@ fn workspace_member_manifests(repo_root: &Path) -> HashSet<PathBuf> {
 
     let mut member_dirs: Vec<PathBuf> = Vec::new();
     for pattern in patterns("members") {
-        let has_glob = pattern.contains('*') || pattern.contains('?');
+        let has_glob = contains_glob(&pattern);
         for dir in expand_workspace_pattern(repo_root, &pattern) {
             // Padrão glob só designa membro onde há manifesto; caminho
             // literal designa o diretório ainda que o manifesto não exista.
