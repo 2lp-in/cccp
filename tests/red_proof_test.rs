@@ -3,9 +3,10 @@
 //! format/parse roundtrip, and structural verification from branch history.
 
 use cccp::ddtdd::{
-    extract_test_names_from_diff, format_red_proof_trailer, is_test_file_path,
-    parse_red_proof_trailer, test_run_proves_pass, verify_red_proof_from_history, HistoryCommit,
-    RedProofRecord,
+    extract_test_names_from_diff, format_aceite_proof_trailer, format_red_proof_trailer,
+    is_test_file_path, parse_aceite_class_declaration, parse_aceite_proof_trailer,
+    parse_red_proof_trailer, test_run_proves_pass, verify_aceite_proof_from_history,
+    verify_red_proof_from_history, AceiteProofRecord, HistoryCommit, RedProofRecord,
 };
 
 #[test]
@@ -228,4 +229,146 @@ fn test_verify_history_rejects_without_ph4() {
     }];
     let err = verify_red_proof_from_history(&h).unwrap_err();
     assert!(err.contains("ERR_RED_PROOF_NO_PH4"), "erro: {}", err);
+}
+
+// ---------------------------------------------------------------------------
+// Classe de isenção de vermelho — aceite sobre comportamento já entregue
+// (cccp#249, lumen/gost#112, docs/spec-249)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_parse_aceite_declaration_extracts_behavior_identification() {
+    let msg = "docs: spec do aceite (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau 4 (salas MUC)";
+    assert_eq!(
+        parse_aceite_class_declaration(msg),
+        Some("roteiro de aceite do degrau 4 (salas MUC)".to_string())
+    );
+}
+
+#[test]
+fn test_parse_aceite_declaration_requires_identification() {
+    // Token sozinho, sem identificar o comportamento: não enquadra na classe.
+    let msg = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue";
+    assert_eq!(parse_aceite_class_declaration(msg), None);
+    let msg_sep = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue — ";
+    assert_eq!(parse_aceite_class_declaration(msg_sep), None);
+}
+
+#[test]
+fn test_parse_aceite_declaration_absent_or_wrong_token() {
+    assert_eq!(parse_aceite_class_declaration("docs: spec (ref #249 - ph3)"), None);
+    let wrong = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: outra-coisa qualquer texto";
+    assert_eq!(parse_aceite_class_declaration(wrong), None);
+}
+
+#[test]
+fn test_aceite_proof_trailer_roundtrip() {
+    let record = AceiteProofRecord {
+        pre_sha: "abc123def456".to_string(),
+        total: 2,
+        passed: vec!["test_a".to_string(), "test_b".to_string()],
+    };
+    let trailer = format_aceite_proof_trailer(&record);
+    assert_eq!(
+        trailer,
+        "Aceite-Proof: pre=abc123def456 tests=2 passed=test_a,test_b"
+    );
+    let msg = format!("test: roteiro do aceite (ref #249 - ph4)\n\n{}", trailer);
+    let parsed = parse_aceite_proof_trailer(&msg).expect("trailer válido deve parsear");
+    assert_eq!(parsed, record);
+}
+
+#[test]
+fn test_parse_aceite_proof_trailer_rejects_empty_passed_list() {
+    let msg = "test: algo (ref #1 - ph4)\n\nAceite-Proof: pre=abc123def456 tests=1 passed=,";
+    assert!(parse_aceite_proof_trailer(msg).is_none());
+    let sem_trailer = "test: algo (ref #1 - ph4)\n\nRed-Proof: pre=abc123 tests=1 failed=x";
+    assert!(parse_aceite_proof_trailer(sem_trailer).is_none());
+}
+
+fn aceite_history_valid() -> Vec<HistoryCommit> {
+    // Ordem newest-first: ph5, ph4 (com declaração + Aceite-Proof), ph3 (com declaração).
+    vec![
+        HistoryCommit {
+            sha: "ddd777".to_string(),
+            parent: "ccc666".to_string(),
+            message: "docs: resultado do roteiro de aceite (ref #249 - ph5)".to_string(),
+        },
+        HistoryCommit {
+            sha: "ccc666".to_string(),
+            parent: "bbb555".to_string(),
+            message: "test: roteiro de aceite do degrau (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau\n\nAceite-Proof: pre=bbb555 tests=2 passed=test_aceite_a,test_aceite_b".to_string(),
+        },
+        HistoryCommit {
+            sha: "bbb555".to_string(),
+            parent: "aaa444".to_string(),
+            message: "docs: spec do aceite (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau".to_string(),
+        },
+    ]
+}
+
+#[test]
+fn test_verify_aceite_history_accepts_valid_class_cycle() {
+    let record = verify_aceite_proof_from_history(&aceite_history_valid())
+        .expect("ciclo da classe válido deve verificar");
+    assert_eq!(record.pre_sha, "bbb555");
+    assert_eq!(
+        record.passed,
+        vec!["test_aceite_a".to_string(), "test_aceite_b".to_string()]
+    );
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_divergent_pre() {
+    let mut h = aceite_history_valid();
+    h[1].message = "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=zzz999 tests=1 passed=test_aceite_a".to_string();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_DIVERGENT"), "erro: {}", err);
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_missing_trailer() {
+    let mut h = aceite_history_valid();
+    h[1].message = "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro".to_string();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_MISSING"), "erro: {}", err);
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_without_declaration_in_ph4() {
+    let mut h = aceite_history_valid();
+    h[1].message = "test: roteiro (ref #249 - ph4)\n\nAceite-Proof: pre=bbb555 tests=2 passed=test_aceite_a,test_aceite_b".to_string();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(
+        err.contains("ERR_ACEITE_PROOF_NO_DECLARATION"),
+        "erro: {}",
+        err
+    );
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_without_declaration_in_ph3() {
+    let mut h = aceite_history_valid();
+    h[2].message = "docs: spec do aceite (ref #249 - ph3)".to_string();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(
+        err.contains("ERR_ACEITE_PROOF_NO_DECLARATION"),
+        "erro: {}",
+        err
+    );
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_without_ph5() {
+    let h = aceite_history_valid()[1..].to_vec();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_NO_PH5"), "erro: {}", err);
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_red_only_cycle() {
+    // Ciclo comum com Red-Proof não é ciclo da classe: a verificação da
+    // classe não pode aceitar o registro do caminho comum.
+    let err = verify_aceite_proof_from_history(&history_valid()).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_MISSING"), "erro: {}", err);
 }
