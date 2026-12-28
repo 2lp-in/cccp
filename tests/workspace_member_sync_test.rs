@@ -197,6 +197,97 @@ members = [".", "crates/alfa"]
 }
 
 #[test]
+fn test_workspace_partial_glob_protects_only_matches() {
+    // Glob parcial ("crates/a*"): só quem casa com o padrão é membro.
+    // A crate vizinha fora do padrão não é membro e segue sincronizando.
+    let dir = tempdir().unwrap();
+    write(
+        &dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "raiz-app"
+version = "1.0.0-dev.1"
+
+[workspace]
+members = ["crates/a*"]
+"#,
+    );
+    let alfa = dir.path().join("crates/alfa/Cargo.toml");
+    let alfa_original = "[package]\nname = \"alfa\"\nversion = \"0.1.0\"\n";
+    write(&alfa, alfa_original);
+    let beta = dir.path().join("crates/beta/Cargo.toml");
+    write(&beta, "[package]\nname = \"beta\"\nversion = \"0.2.1\"\n");
+
+    let updated = sync_project_manifests(dir.path(), "1.0.0-dev.4").unwrap();
+    assert!(updated.contains(&PathBuf::from("Cargo.toml")));
+    assert!(updated.contains(&PathBuf::from("crates/beta/Cargo.toml")));
+    assert!(!updated.contains(&PathBuf::from("crates/alfa/Cargo.toml")));
+    assert_eq!(fs::read_to_string(&alfa).unwrap(), alfa_original);
+    let beta_content = fs::read_to_string(&beta).unwrap();
+    assert!(beta_content.contains("version = \"1.0.0-dev.4\""));
+}
+
+#[test]
+fn test_workspace_question_mark_glob_matches_single_char() {
+    // "?" casa exatamente um caractere: membro-1 é membro; membro-12, não.
+    let dir = tempdir().unwrap();
+    write(
+        &dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "raiz-app"
+version = "1.0.0-dev.1"
+
+[workspace]
+members = ["crates/membro-?"]
+"#,
+    );
+    let um = dir.path().join("crates/membro-1/Cargo.toml");
+    let um_original = "[package]\nname = \"membro-1\"\nversion = \"0.1.0\"\n";
+    write(&um, um_original);
+    let doze = dir.path().join("crates/membro-12/Cargo.toml");
+    write(&doze, "[package]\nname = \"membro-12\"\nversion = \"0.1.0\"\n");
+
+    let updated = sync_project_manifests(dir.path(), "1.0.0-dev.6").unwrap();
+    assert!(updated.contains(&PathBuf::from("crates/membro-12/Cargo.toml")));
+    assert!(!updated.contains(&PathBuf::from("crates/membro-1/Cargo.toml")));
+    assert_eq!(fs::read_to_string(&um).unwrap(), um_original);
+    let doze_content = fs::read_to_string(&doze).unwrap();
+    assert!(doze_content.contains("version = \"1.0.0-dev.6\""));
+}
+
+#[test]
+fn test_workspace_trailing_star_glob_matches_empty_suffix() {
+    // "crates/alfa*": a estrela final precisa ser consumida mesmo quando o
+    // texto casa exatamente com o prefixo literal (sufixo vazio) — e também
+    // quando casa com sufixo não vazio ("alfa2"). "beta" fica fora.
+    let dir = tempdir().unwrap();
+    write(
+        &dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "raiz-app"
+version = "1.0.0-dev.1"
+
+[workspace]
+members = ["crates/alfa*"]
+"#,
+    );
+    let alfa = dir.path().join("crates/alfa/Cargo.toml");
+    let alfa_original = "[package]\nname = \"alfa\"\nversion = \"0.1.0\"\n";
+    write(&alfa, alfa_original);
+    let alfa2 = dir.path().join("crates/alfa2/Cargo.toml");
+    let alfa2_original = "[package]\nname = \"alfa2\"\nversion = \"0.2.0\"\n";
+    write(&alfa2, alfa2_original);
+    let beta = dir.path().join("crates/beta/Cargo.toml");
+    write(&beta, "[package]\nname = \"beta\"\nversion = \"0.2.1\"\n");
+
+    let updated = sync_project_manifests(dir.path(), "1.0.0-dev.8").unwrap();
+    assert!(!updated.contains(&PathBuf::from("crates/alfa/Cargo.toml")));
+    assert!(!updated.contains(&PathBuf::from("crates/alfa2/Cargo.toml")));
+    assert!(updated.contains(&PathBuf::from("crates/beta/Cargo.toml")));
+    assert_eq!(fs::read_to_string(&alfa).unwrap(), alfa_original);
+    assert_eq!(fs::read_to_string(&alfa2).unwrap(), alfa2_original);
+}
+
+#[test]
 fn test_no_workspace_declaration_nested_cargo_still_syncs() {
     // Sem [workspace] na raiz, nada muda: um Cargo.toml aninhado que não é
     // membro declarado de workspace nenhum segue sincronizando como hoje.

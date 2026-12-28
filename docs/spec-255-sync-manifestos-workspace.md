@@ -89,6 +89,38 @@ muda") — a ferramenta nunca trava um commit por causa desta regra.
 4. Raiz virtual sem `[workspace.package]`: nenhum `Cargo.toml` é carimbado
    (leitura adotada, item "Ambiguidade registrada").
 
+## Mutação (fase 7)
+
+Campanha sobre o diff (54 mutantes listados pelo cargo-mutants contra o
+diff da branch): **50 mortos, 4 equivalentes documentados, 0 escapados**.
+A campanha automatizada era inviável na taxa deste ambiente (precedente do
+ciclo #249); foi concluída manualmente, mutante a mutante, sempre a partir
+do backup íntegro de `src/semver_calc.rs`, rodando os alvos de sync
+(`workspace_member_sync_test`, `cargo_toml_sync_test`,
+`multi_manifest_sync_test`) — cada morte reconferida por construção.
+Dois mutantes da cauda do glob (operadores do laço de estrelas finais de
+`glob_segment_match`) escaparam da suíte inicial e foram mortos com o
+teste novo `test_workspace_trailing_star_glob_matches_empty_suffix`.
+
+Equivalentes (sobrevivem porque o comportamento observável é idêntico):
+
+- `contains_glob` → `true` constante: sem curingas, o casamento glob
+  degenera em igualdade exata de nome, e a porta `is_file` que o mutante
+  passa a exigir também de membros literais é vazia — o alvo da proteção é
+  o próprio manifesto cuja existência a porta testaria.
+- `pi = star + 1` → `pi = star * 1` no retrocesso de `glob_segment_match`:
+  o mutante reentra no ramo da estrela e chega ao mesmo estado
+  (`pi = star + 1`, `retry`/`ti` inalterados) em um passo extra; diverge
+  só com nome de diretório contendo `*` literal, patologia fora do
+  contrato de membros de workspace.
+- Filtro de segmentos com `&&` → `||` em `expand_workspace_pattern`: o
+  mutante só manteria segmentos `""` ou `"."` a mais, e ambos são
+  absorvidos — `join("")` é identidade e `normalize_path` remove
+  componentes `.`.
+- Porta do membro sem o `!` (`has_glob || is_file`): difere do original
+  só onde o manifesto do membro não existe — caso em que proteger ou não
+  é igualmente vazio, pois não há manifesto a carimbar.
+
 ## Mudança de comportamento registrada
 
 O teste pré-existente `test_sync_workspace_members_cargo_toml`
