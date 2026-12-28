@@ -1,6 +1,6 @@
 [package]
 name = "cccp"
-version = "3.3.0-dev.89+20261228.7170e88"
+version = "3.3.0-dev.90+20261228.7dbf756"
 edition = "2021"
 authors = ["Lumen Pink <hi@lumen.pink>"]
 description = "Conventional Commits Compliance Program (CCCP) - Native Standalone Binary"

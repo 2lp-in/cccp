@@ -6,8 +6,9 @@ use crate::cli::BumpType;
 use crate::git::{CommitSummary, GitRepo};
 use semver::{BuildMetadata, Prerelease, Version};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -445,21 +446,172 @@ fn scan_manifests_recursive(
     }
 }
 
+/// Normaliza um caminho removendo componentes `.` (CurDir), sem resolver
+/// links simbólicos nem tocar no sistema de arquivos.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        if comp != Component::CurDir {
+            out.push(comp.as_os_str());
+        }
+    }
+    out
+}
+
+/// Casamento de um segmento de caminho com um padrão glob simples
+/// (`*` = qualquer sequência, `?` = um caractere), no estilo dos padrões
+/// aceitos em `[workspace].members` do Cargo (ex.: `crates/*`).
+fn glob_segment_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut retry) = (usize::MAX, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi;
+            retry = ti;
+            pi += 1;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Expande um padrão de membro/exclusão de workspace (relativo à raiz) nos
+/// diretórios que ele designa. Segmentos sem glob designam o diretório
+/// literal; segmentos com glob são casados contra os subdiretórios reais do
+/// prefixo literal acumulado.
+fn expand_workspace_pattern(repo_root: &Path, pattern: &str) -> Vec<PathBuf> {
+    let segments: Vec<&str> = pattern
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let mut current = vec![repo_root.to_path_buf()];
+    for seg in segments {
+        let mut next = Vec::new();
+        if seg.contains('*') || seg.contains('?') {
+            for base in &current {
+                if let Ok(entries) = fs::read_dir(base) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            let name = entry.file_name();
+                            if glob_segment_match(seg, &name.to_string_lossy()) {
+                                next.push(path);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for base in &current {
+                next.push(base.join(seg));
+            }
+        }
+        current = next;
+    }
+    current
+}
+
+/// Conjunto de `Cargo.toml` protegidos pelo versionamento independente
+/// (spec-255): os manifestos dos membros do workspace declarado no
+/// `Cargo.toml` da raiz — diretórios de `[workspace].members` (globs
+/// expandidos) menos os de `[workspace].exclude`, e nunca o manifesto da
+/// própria raiz, que é o dono da versão do repo.
+///
+/// Sem `Cargo.toml` na raiz, sem `[workspace]`, ou com a raiz ilegível,
+/// o conjunto é vazio e o sync mantém o comportamento histórico.
+fn workspace_member_manifests(repo_root: &Path) -> HashSet<PathBuf> {
+    let mut protected = HashSet::new();
+    let root_manifest = repo_root.join("Cargo.toml");
+    let content = match fs::read_to_string(&root_manifest) {
+        Ok(c) => c,
+        Err(_) => return protected,
+    };
+    let parsed: toml::Value = match toml::from_str(&content) {
+        Ok(v) => v,
+        Err(_) => return protected,
+    };
+    let workspace = match parsed.get("workspace").and_then(|w| w.as_table()) {
+        Some(w) => w,
+        None => return protected,
+    };
+    let patterns = |key: &str| -> Vec<String> {
+        workspace
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let mut member_dirs: Vec<PathBuf> = Vec::new();
+    for pattern in patterns("members") {
+        let has_glob = pattern.contains('*') || pattern.contains('?');
+        for dir in expand_workspace_pattern(repo_root, &pattern) {
+            // Padrão glob só designa membro onde há manifesto; caminho
+            // literal designa o diretório ainda que o manifesto não exista.
+            if !has_glob || dir.join("Cargo.toml").is_file() {
+                member_dirs.push(normalize_path(&dir));
+            }
+        }
+    }
+    let mut excluded: HashSet<PathBuf> = HashSet::new();
+    for pattern in patterns("exclude") {
+        for dir in expand_workspace_pattern(repo_root, &pattern) {
+            excluded.insert(normalize_path(&dir));
+        }
+    }
+
+    for dir in member_dirs {
+        if !excluded.contains(&dir) {
+            protected.insert(dir.join("Cargo.toml"));
+        }
+    }
+    protected.remove(&normalize_path(&root_manifest));
+    protected
+}
+
 /// Sincroniza a versão canônica em todos os manifestos de projeto suportados
 /// (Cargo.toml, package.json) encontrados no repositório.
 /// Nota: composer.json é deliberadamente excluído pois o Composer v2 rejeita
 /// versões -dev.N no schema e recomenda derivação via VCS.
+/// Spec-255: os `Cargo.toml` de membros do workspace declarado na raiz são
+/// donos das próprias versões e nunca são carimbados com a versão do repo;
+/// só o manifesto da raiz sincroniza. Ver
+/// docs/spec-255-sync-manifestos-workspace.md.
 /// Retorna a lista ordenada de caminhos relativos dos arquivos modificados.
 pub fn sync_project_manifests(repo_root: &Path, new_version: &str) -> Result<Vec<PathBuf>, String> {
     let mut manifest_paths = Vec::new();
     scan_manifests_recursive(repo_root, 0, 5, &mut manifest_paths);
+    let protected = workspace_member_manifests(repo_root);
 
     let mut modified = Vec::new();
 
     for path in manifest_paths {
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let changed = match file_name {
-            "Cargo.toml" => update_cargo_toml_file(&path, new_version)?,
+            "Cargo.toml" => {
+                if protected.contains(&normalize_path(&path)) {
+                    false
+                } else {
+                    update_cargo_toml_file(&path, new_version)?
+                }
+            }
             "package.json" => update_json_manifest_file(&path, new_version, false)?,
             _ => false,
         };
