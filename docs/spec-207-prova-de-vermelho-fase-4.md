@@ -10,17 +10,33 @@ novos falham contra a árvore anterior, mas nada executa essa prova nem deixa
 registro conferível. Um teste que já nasce verde (não prova nada) atravessa o
 ciclo sem barreira, e a fase 5 não confere que os mesmos testes ficaram verdes.
 
-## Semântica por stack (cccp#236, forma definida em lunokhod#38)
+## Semântica por stack (cccp#236, forma definida em lunokhod#38; precedência pelo conteúdo do ciclo em cccp#251, forma em lunokhod#43)
 
-A prova é executável **por tipo de projeto**, com detecção determinística,
-nesta ordem, sem heurística de conteúdo:
+A prova é executável **por família de testes**, e a forma se decide **pelo
+conteúdo do ciclo** — os testes novos/alterados que o stage da fase 4
+carrega —, não pela raiz do repo. A extração é determinística, por família,
+sem heurística:
 
-1. **Rust** — existe `Cargo.toml` na raiz. Vale a forma original desta spec
-   (extração de nomes de `#[test]`, execução via `cargo test`), inalterada.
-2. **Shell** — não existe `Cargo.toml` na raiz **e** há arquivos executáveis
-   sob `tests/` envolvidos no ciclo. Vale a forma shell:
-   - **teste** é cada arquivo **executável** sob `tests/`, nomeado pelo seu
-     caminho relativo à raiz (ex.: `tests/contrato.sh`; subdiretórios valem);
+- **Família Rust** — nomes extraídos de `#[test]`/`#[tokio::test]` no diff
+  do stage, como na forma original desta spec.
+- **Família shell** — arquivos **executáveis** sob `tests/` novos/alterados
+  no stage, nomeados pelo caminho relativo à raiz (ex.:
+  `tests/contrato.sh`; subdiretórios valem).
+
+A decisão é a tabela:
+
+| Conteúdo do stage da ph4 | Forma |
+|---|---|
+| só família Rust | Rust (a forma original, inalterada) |
+| só família shell | shell — **também com `Cargo.toml` na raiz** (repo híbrido) |
+| as duas famílias | mista: cada família provada no seu caminho |
+| nenhuma família | recusa nomeada (abaixo) |
+
+Formas:
+
+1. **Rust** — vale a forma original desta spec (extração de nomes de
+   `#[test]`, execução via `cargo test`), inalterada.
+2. **Shell** — vale a forma shell:
    - **fase 4**: os testes novos/alterados do stage são copiados (versão
      staged) para o worktree da árvore anterior e executados **diretamente
      pelo caminho**; **vermelho = código de saída ≠ 0**; pelo menos um
@@ -28,17 +44,33 @@ nesta ordem, sem heurística de conteúdo:
      identificável → `ERR_RED_PROOF_NO_TESTS`;
    - o trailer `Red-Proof:` é o mesmo da forma Rust, com `failed=` listando
      os **caminhos** que saíram ≠ 0;
-   - **fase 5**: os testes de `failed=` são executados diretamente pelo
-     caminho na árvore atual e devem sair **0**; algum ≠ 0 →
+   - **fase 5**: cada nome de `failed=` é reexecutado **no caminho da sua
+     família** (ver forma mista) e deve passar; algum falhando →
      `ERR_RED_PROOF_STILL_RED` nomeando os que falham. Nome de suíte shell
      **nunca** é reexecutado como filtro de `cargo test`.
-3. **Não suportado** — nenhum dos dois: `ERR_RED_PROOF_UNSUPPORTED`
-   nomeando a stack detectada (marcadores conhecidos: `package.json` →
-   node, `go.mod` → go, `pyproject.toml` → python, `composer.json` → php;
-   sem marcador, "desconhecida"). Nunca silêncio, nunca aprovação vazia.
+3. **Mista** — as duas famílias são provadas, cada uma no seu caminho,
+   contra a mesma árvore anterior, e o registro é **único**: `tests=` soma
+   as famílias e `failed=` une os vermelhos das duas. Cada família presente
+   precisa de ao menos um vermelho: família inteira verde ao lado de outra
+   vermelha → `ERR_RED_PROOF_BORN_GREEN` nomeando a família que nasceu
+   verde. As duas famílias inteiras verdes são o nascido-verde comum (e a
+   classe de isenção do gost#112 se aplica como nas formas puras). Na fase
+   5, o espelho é **por nome**: caminho sob `tests/` executa direto pelo
+   caminho; nome sem `/` executa via `cargo test` — a presença de
+   `Cargo.toml` na raiz não desvia caminho shell para o cargo, e nome de
+   família Rust em repo sem `Cargo.toml` é recusado com
+   `ERR_RED_PROOF_UNSUPPORTED` nomeando a stack detectada.
+4. **Sem prova possível** — nenhuma família no stage: `ERR_RED_PROOF_NO_TESTS`;
+   exceção nomeada: repo sem `Cargo.toml`, sem executáveis sob `tests/` e
+   com marcador de stack sem forma → `ERR_RED_PROOF_UNSUPPORTED` nomeando
+   a stack detectada (marcadores conhecidos: `package.json` → node,
+   `go.mod` → go, `pyproject.toml` → python, `composer.json` → php; sem
+   marcador, "desconhecida"). Nunca silêncio, nunca aprovação vazia.
 
-A precedência é parte da forma: `Cargo.toml` na raiz decide por Rust mesmo
-que existam scripts sob `tests/`.
+A versão anterior desta semântica (cccp#236) decidia pela raiz —
+`Cargo.toml` na raiz decidia por Rust mesmo com suítes shell sob `tests/` —
+e deixou de fora o repo híbrido que motivou a forma shell (bancada
+e2e_ap_federation, e2e#118): é a precedência que este ticket substitui.
 
 ## Desenho
 

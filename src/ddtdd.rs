@@ -722,11 +722,12 @@ fn run_single_test(root: &Path, name: &str) -> bool {
     }
 }
 
-/// Project stack for the executable red proof (spec-207 per-stack form,
-/// defined in lunokhod#38). Detection is deterministic, in this order: a
-/// root `Cargo.toml` decides for Rust; otherwise executable files under
-/// `tests/` make the project Shell; anything else is unsupported and is
-/// refused by name — never silence, never an empty approval.
+/// Project stack classification from repository markers. Since cccp#251
+/// the proof form is decided by the CONTENT of the cycle
+/// (`decide_proof_form`), never by this classification; the classification
+/// remains only to NAME the refusal of a cycle whose stage carries no
+/// identifiable test of any family — an unsupported stack is refused by
+/// name, never silence, never an empty approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectStack {
     Rust,
@@ -734,8 +735,36 @@ pub enum ProjectStack {
     Unsupported(String),
 }
 
+/// Proof form of a cycle, decided by the content of the Phase 4 stage
+/// (spec-207 as amended by cccp#251, form defined in lunokhod#43): the
+/// families of new/changed tests the stage carries — Rust (`#[test]`
+/// names) and shell (executable files under `tests/`) — never the
+/// repository root. A hybrid repo (root Cargo.toml + shell suites) proves
+/// a shell-only stage in the Shell form and a stage with both families in
+/// the Mixed form, each family on its own path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofForm {
+    Rust,
+    Shell,
+    Mixed,
+}
+
+/// Pure form decision from the family sizes extracted from the stage:
+/// Rust only → Rust; shell only → Shell; both → Mixed; neither → None
+/// (the caller refuses, naming the cause via the marker classification).
+pub fn decide_proof_form(rust_tests: usize, shell_tests: usize) -> Option<ProofForm> {
+    match (rust_tests > 0, shell_tests > 0) {
+        (true, false) => Some(ProofForm::Rust),
+        (false, true) => Some(ProofForm::Shell),
+        (true, true) => Some(ProofForm::Mixed),
+        (false, false) => None,
+    }
+}
+
 /// Pure stack classification from detection markers: Cargo.toml wins over
 /// shell tests; a known other-stack marker names the unsupported stack.
+/// Used only to name the refusal of a cycle with no identifiable test
+/// (see `ProjectStack`) — the proof form itself is `decide_proof_form`.
 pub fn detect_stack_from_markers(
     cargo_toml: bool,
     shell_tests: bool,
@@ -850,6 +879,8 @@ fn repo_has_shell_tests(dir: Option<&Path>) -> bool {
 
 /// Classifies the project stack from the repository itself (Cargo.toml on
 /// disk, executable tests in the index, other-stack markers on disk).
+/// Since cccp#251 this only names the refusal of a cycle whose stage
+/// carries no test of any family; it no longer decides the proof form.
 fn classify_project_stack(dir: Option<&Path>) -> ProjectStack {
     let root = dir.unwrap_or(Path::new("."));
     if root.join("Cargo.toml").exists() {
@@ -1136,6 +1167,55 @@ fn execute_red_proof_shell(
     }))
 }
 
+/// Executes the Phase 4 red proof for a mixed stage (spec-207 mixed
+/// form, lunokhod#43): each family is proven on its own path against the
+/// previous tree (Rust via `execute_red_proof`, shell via
+/// `execute_red_proof_shell`) and the records merge into a single
+/// trailer. Each family present must show at least one red — a family
+/// born entirely green next to a red one is refused naming the family;
+/// both families born green are the common born-green outcome, and the
+/// gost#112 acceptance class applies as in the pure forms.
+fn execute_red_proof_mixed(
+    dir: Option<&Path>,
+    rust_names: &[String],
+    shell_paths: &[String],
+    staged_files: &[String],
+) -> Result<ProofRun, String> {
+    let rust_run = execute_red_proof(dir, rust_names, staged_files)?;
+    let shell_run = execute_red_proof_shell(dir, shell_paths, staged_files)?;
+    match (rust_run, shell_run) {
+        (ProofRun::Red(r), ProofRun::Red(s)) => Ok(ProofRun::Red(RedProofRecord {
+            pre_sha: r.pre_sha,
+            total: r.total + s.total,
+            failed: [r.failed, s.failed].concat(),
+        })),
+        (ProofRun::BornGreen { total, .. }, ProofRun::Red(_)) => Err(format!(
+            "ERR_RED_PROOF_BORN_GREEN: na forma mista, a família Rust nasceu verde ({} teste(s) já passam na árvore anterior) — teste que nasce verde não prova nada em nenhuma família, e o vermelho da outra família não o cobre.",
+            total
+        )),
+        (ProofRun::Red(_), ProofRun::BornGreen { total, .. }) => Err(format!(
+            "ERR_RED_PROOF_BORN_GREEN: na forma mista, a família shell nasceu verde ({} teste(s) já passam na árvore anterior) — teste que nasce verde não prova nada em nenhuma família, e o vermelho da outra família não o cobre.",
+            total
+        )),
+        (
+            ProofRun::BornGreen {
+                pre_sha,
+                total: rust_total,
+                passed: rust_passed,
+            },
+            ProofRun::BornGreen {
+                total: shell_total,
+                passed: shell_passed,
+                ..
+            },
+        ) => Ok(ProofRun::BornGreen {
+            pre_sha,
+            total: rust_total + shell_total,
+            passed: [rust_passed, shell_passed].concat(),
+        }),
+    }
+}
+
 /// The Phase 4 record a Phase 5 gate conferred: the common red proof of
 /// spec-207, or the substitute acceptance proof of the cccp#249 class.
 enum Phase5Proof {
@@ -1144,18 +1224,20 @@ enum Phase5Proof {
 }
 
 /// Re-runs `names` on the current tree under the label of a proof family,
-/// demanding every one green; returns the names that do not pass. Rust
-/// projects re-run via `cargo test`; shell projects (trailer names are
-/// paths under `tests/`, no root Cargo.toml) re-run each path directly — a
-/// shell suite name is never a cargo filter (e2e#108 episode).
+/// demanding every one green; returns the names that do not pass. The
+/// mirror is per name (spec-207 mixed form, lunokhod#43): a path under
+/// `tests/` is a shell test and re-runs directly by path — never as a
+/// cargo filter (e2e#108 episode), with or without a root Cargo.toml (the
+/// hybrid case of cccp#251); any other name is a Rust test and re-runs
+/// via `cargo test`, which requires a root Cargo.toml — a Rust name in a
+/// repo without one is refused naming the detected stack.
 fn rerun_demanding_green(
     root: &Path,
     names: &[String],
     label: &str,
 ) -> Result<Vec<String>, String> {
     let cargo = root.join("Cargo.toml").exists();
-    let shell_form = !names.is_empty() && names.iter().all(|n| is_shell_test_name(n));
-    if !cargo && !shell_form {
+    if !cargo && names.iter().any(|n| !is_shell_test_name(n)) {
         let stack = detect_other_stack_marker(root).unwrap_or("desconhecida");
         return Err(format!(
             "ERR_RED_PROOF_UNSUPPORTED: a conferência da fase 5 não tem forma definida para a stack detectada '{}' (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
@@ -1165,7 +1247,7 @@ fn rerun_demanding_green(
 
     let mut failing: Vec<String> = Vec::new();
     for name in names {
-        let passed = if shell_form && !cargo {
+        let passed = if is_shell_test_name(name) {
             run_shell_test(root, name)
         } else {
             run_single_test(root, name)
@@ -1876,47 +1958,50 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                     return Some(ExitCode::FAILURE);
                 }
             };
-            // Semântica por stack da spec-207 (forma em lunokhod#38): a
-            // detecção é determinística e cada forma executa a sua prova.
-            let proof_result = match classify_project_stack(dir) {
-                ProjectStack::Rust => {
-                    let names = extract_test_names_from_diff(&diff_text);
-                    if names.is_empty() {
-                        eprintln!(
-                            "{}: ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
-                            theme.red_bold("Prova de Vermelho Barrada")
-                        );
-                        return Some(ExitCode::FAILURE);
-                    }
+            // Semântica por stack da spec-207 (forma em lunokhod#38;
+            // precedência pelo conteúdo do ciclo em lunokhod#43/cccp#251):
+            // a forma se decide pelas famílias de testes que o stage
+            // carrega — Rust por nomes de #[test], shell por executáveis
+            // sob tests/ — nunca pela raiz do repo. Sem nenhuma família, a
+            // classificação por marcadores só nomeia a recusa.
+            let rust_names = extract_test_names_from_diff(&diff_text);
+            let shell_paths: Vec<String> = extract_shell_test_paths_from_diff(&diff_text)
+                .into_iter()
+                .filter(|p| is_staged_executable(dir, p))
+                .collect();
+            let proof_result = match decide_proof_form(rust_names.len(), shell_paths.len()) {
+                Some(ProofForm::Rust) => {
                     println!(
                         "  Executando Prova de Vermelho contra a árvore anterior ({} teste(s))...",
-                        names.len()
+                        rust_names.len()
                     );
-                    execute_red_proof(dir, &names, &staged_files)
+                    execute_red_proof(dir, &rust_names, &staged_files)
                 }
-                ProjectStack::Shell => {
-                    let test_paths: Vec<String> =
-                        extract_shell_test_paths_from_diff(&diff_text)
-                            .into_iter()
-                            .filter(|p| is_staged_executable(dir, p))
-                            .collect();
-                    if test_paths.is_empty() {
-                        eprintln!(
-                            "{}: ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
-                            theme.red_bold("Prova de Vermelho Barrada")
-                        );
-                        return Some(ExitCode::FAILURE);
-                    }
+                Some(ProofForm::Shell) => {
                     println!(
                         "  Executando Prova de Vermelho (shell) contra a árvore anterior ({} teste(s))...",
-                        test_paths.len()
+                        shell_paths.len()
                     );
-                    execute_red_proof_shell(dir, &test_paths, &staged_files)
+                    execute_red_proof_shell(dir, &shell_paths, &staged_files)
                 }
-                ProjectStack::Unsupported(stack) => Err(format!(
-                    "ERR_RED_PROOF_UNSUPPORTED: a stack detectada '{}' ainda não tem forma de prova de vermelho executável definida (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
-                    stack
-                )),
+                Some(ProofForm::Mixed) => {
+                    println!(
+                        "  Executando Prova de Vermelho (mista) contra a árvore anterior ({} teste(s) Rust + {} shell)...",
+                        rust_names.len(),
+                        shell_paths.len()
+                    );
+                    execute_red_proof_mixed(dir, &rust_names, &shell_paths, &staged_files)
+                }
+                None => match classify_project_stack(dir) {
+                    ProjectStack::Unsupported(stack) => Err(format!(
+                        "ERR_RED_PROOF_UNSUPPORTED: a stack detectada '{}' ainda não tem forma de prova de vermelho executável definida (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
+                        stack
+                    )),
+                    _ => Err(
+                        "ERR_RED_PROOF_NO_TESTS: nenhum teste novo ou alterado foi identificado no stage. A fase 4 exige teste comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md)."
+                            .to_string(),
+                    ),
+                },
             };
             match proof_result {
                 Ok(ProofRun::Red(record)) => {
