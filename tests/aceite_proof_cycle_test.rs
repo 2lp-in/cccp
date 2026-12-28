@@ -124,11 +124,7 @@ fn test_aceite_cycle_advances_without_force() {
             "roteiro de aceite da soma",
         ],
     );
-    assert!(
-        ok,
-        "ph4 da classe deve avançar sem --force: {}",
-        out
-    );
+    assert!(ok, "ph4 da classe deve avançar sem --force: {}", out);
     let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
     assert!(
         ph4_msg.contains("Aceite-Proof:"),
@@ -226,11 +222,7 @@ fn test_born_green_without_reaffirmation_still_bars() {
 
     write_acceptance_test(dir);
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "roteiro sem reafirmar"]);
-    assert!(
-        !ok,
-        "ph4 verde sem reafirmação deve barrar: {}",
-        out
-    );
+    assert!(!ok, "ph4 verde sem reafirmação deve barrar: {}", out);
     assert!(
         out.contains("ERR_RED_PROOF_BORN_GREEN"),
         "saída deve nomear o erro: {}",
@@ -251,10 +243,7 @@ fn test_ph5_without_any_record_still_bars_missing() {
 
     // ph4 forjado à mão, sem nenhum registro de prova (nem Red, nem Aceite).
     write_acceptance_test(dir);
-    git(
-        dir,
-        &["commit", "-m", "test: roteiro (ref #999 - ph4)"],
-    );
+    git(dir, &["commit", "-m", "test: roteiro (ref #999 - ph4)"]);
     let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
 
     write(
@@ -267,6 +256,54 @@ fn test_ph5_without_any_record_still_bars_missing() {
     assert!(!ok, "ph5 sem registro deve barrar: {}", out);
     assert!(
         out.contains("ERR_RED_PROOF_MISSING"),
+        "saída deve nomear o erro: {}",
+        out
+    );
+    assert_eq!(git(dir, &["rev-parse", "HEAD"]), ph4_sha);
+}
+
+#[test]
+fn test_ph5_aceite_unsupported_stack_refused_by_name() {
+    // Projeto sem Cargo.toml e sem testes shell: a conferência da ph5 do
+    // ciclo da classe não tem forma definida e recusa nomeando a stack —
+    // nunca aprova em silêncio nem executa nome de teste como caminho.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    git(dir, &["init", "--initial-branch=main"]);
+    git(dir, &["config", "user.name", "Test Comrade"]);
+    git(dir, &["config", "user.email", "comrade@gosplan.su"]);
+    write(dir, "README.md", "# fixture sem stack suportada\n");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-m", "chore: init fixture"]);
+    git(dir, &["checkout", "-b", "feat/999-aceite"]);
+
+    write(dir, "docs/spec.md", "# Spec do aceite\n");
+    git(dir, &["add", "docs/spec.md"]);
+    let (ok, out) = cccp(
+        dir,
+        &["commit", "-p", "3", "-b", DECLARATION, "spec do aceite"],
+    );
+    assert!(ok, "ph3 deve avançar: {}", out);
+    let ph3_sha = git(dir, &["rev-parse", "HEAD"]);
+
+    // ph4 forjado à mão com o registro substituto da classe, listando um
+    // nome de teste que não é caminho shell.
+    write(dir, "docs/roteiro.md", "# roteiro\n");
+    git(dir, &["add", "docs/roteiro.md"]);
+    let ph4_body = format!(
+        "test: roteiro (ref #999 - ph4)\n\n{}\n\nAceite-Proof: pre={} tests=1 passed=test_aceite_x",
+        DECLARATION,
+        &ph3_sha[..12]
+    );
+    git(dir, &["commit", "-m", &ph4_body]);
+    let ph4_sha = git(dir, &["rev-parse", "HEAD"]);
+
+    write(dir, "docs/resultado.md", "# resultado\n");
+    git(dir, &["add", "docs/resultado.md"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "5", "resultado do roteiro"]);
+    assert!(!ok, "ph5 sem forma de conferência deve barrar: {}", out);
+    assert!(
+        out.contains("ERR_RED_PROOF_UNSUPPORTED"),
         "saída deve nomear o erro: {}",
         out
     );

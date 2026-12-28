@@ -250,13 +250,17 @@ fn test_parse_aceite_declaration_requires_identification() {
     // Token sozinho, sem identificar o comportamento: não enquadra na classe.
     let msg = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue";
     assert_eq!(parse_aceite_class_declaration(msg), None);
-    let msg_sep = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue — ";
+    let msg_sep =
+        "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue — ";
     assert_eq!(parse_aceite_class_declaration(msg_sep), None);
 }
 
 #[test]
 fn test_parse_aceite_declaration_absent_or_wrong_token() {
-    assert_eq!(parse_aceite_class_declaration("docs: spec (ref #249 - ph3)"), None);
+    assert_eq!(
+        parse_aceite_class_declaration("docs: spec (ref #249 - ph3)"),
+        None
+    );
     let wrong = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: outra-coisa qualquer texto";
     assert_eq!(parse_aceite_class_declaration(wrong), None);
 }
@@ -371,4 +375,82 @@ fn test_verify_aceite_history_rejects_red_only_cycle() {
     // classe não pode aceitar o registro do caminho comum.
     let err = verify_aceite_proof_from_history(&history_valid()).unwrap_err();
     assert!(err.contains("ERR_ACEITE_PROOF_MISSING"), "erro: {}", err);
+}
+
+#[test]
+fn test_parse_aceite_declaration_rejects_glued_token_suffix() {
+    // Token com sufixo colado não é o token da classe: a declaração não
+    // enquadra, mesmo com texto depois.
+    let msg = "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregueX roteiro de aceite";
+    assert_eq!(parse_aceite_class_declaration(msg), None);
+}
+
+#[test]
+fn test_verify_aceite_history_accepts_pre_as_strict_prefix_of_parent() {
+    // O trailer grava o SHA curto (12) e o pai real é o SHA completo:
+    // prefixo estrito em uma direção só já é prova válida.
+    let mut h = aceite_history_valid();
+    h[1].parent = "bbb555444333222111000999".to_string();
+    h[1].message = "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau\n\nAceite-Proof: pre=bbb555444333 tests=2 passed=test_aceite_a,test_aceite_b".to_string();
+    let record =
+        verify_aceite_proof_from_history(&h).expect("pre prefixo estrito do pai deve verificar");
+    assert_eq!(record.pre_sha, "bbb555444333");
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_ph5_older_than_ph4() {
+    // ph5 mais antigo que o ph4 não confere prova que ainda não existia.
+    let h = vec![
+        HistoryCommit {
+            sha: "ccc666".to_string(),
+            parent: "bbb555".to_string(),
+            message: "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=bbb555 tests=1 passed=test_aceite_a".to_string(),
+        },
+        HistoryCommit {
+            sha: "bbb555".to_string(),
+            parent: "aaa444".to_string(),
+            message: "docs: resultado (ref #249 - ph5)".to_string(),
+        },
+        HistoryCommit {
+            sha: "aaa444".to_string(),
+            parent: "000000".to_string(),
+            message: "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro".to_string(),
+        },
+    ];
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_NO_PH5"), "erro: {}", err);
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_ph3_cited_only_inside_ph4() {
+    // A declaração da ph3 tem que estar num commit ph3 de verdade: uma
+    // citação a "- ph3)" dentro do corpo do próprio ph4 não conta.
+    let mut h = aceite_history_valid();
+    h[1].message = "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=bbb555 tests=2 passed=test_aceite_a,test_aceite_b\n\nConforme o (ref #249 - ph3).".to_string();
+    h[2].message = "docs: spec do aceite (ref #249 - ph3)".to_string();
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(
+        err.contains("ERR_ACEITE_PROOF_NO_DECLARATION"),
+        "erro: {}",
+        err
+    );
+}
+
+#[test]
+fn test_verify_aceite_history_rejects_ph5_cited_only_inside_ph4() {
+    // Idem para a ph5: citar "- ph5)" no corpo do ph4 não cria a fase 5.
+    let h = vec![
+        HistoryCommit {
+            sha: "ccc666".to_string(),
+            parent: "bbb555".to_string(),
+            message: "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=bbb555 tests=1 passed=test_aceite_a\n\nFecha com o (ref #249 - ph5).".to_string(),
+        },
+        HistoryCommit {
+            sha: "bbb555".to_string(),
+            parent: "aaa444".to_string(),
+            message: "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro".to_string(),
+        },
+    ];
+    let err = verify_aceite_proof_from_history(&h).unwrap_err();
+    assert!(err.contains("ERR_ACEITE_PROOF_NO_PH5"), "erro: {}", err);
 }
