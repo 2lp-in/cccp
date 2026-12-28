@@ -244,7 +244,10 @@ members = ["crates/membro-?"]
     let um_original = "[package]\nname = \"membro-1\"\nversion = \"0.1.0\"\n";
     write(&um, um_original);
     let doze = dir.path().join("crates/membro-12/Cargo.toml");
-    write(&doze, "[package]\nname = \"membro-12\"\nversion = \"0.1.0\"\n");
+    write(
+        &doze,
+        "[package]\nname = \"membro-12\"\nversion = \"0.1.0\"\n",
+    );
 
     let updated = sync_project_manifests(dir.path(), "1.0.0-dev.6").unwrap();
     assert!(updated.contains(&PathBuf::from("crates/membro-12/Cargo.toml")));
