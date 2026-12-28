@@ -277,6 +277,24 @@ pub struct RedProofRecord {
     pub failed: Vec<String>,
 }
 
+/// Verifiable record of a Phase 4 substitute proof for the red-exemption
+/// class "acceptance over behavior already delivered" (lumen/gost#112,
+/// GOST §5.1 Clause 6; docs/spec-249), serialized as a commit trailer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AceiteProofRecord {
+    /// Short SHA of HEAD before the change (the parent of the ph4 commit).
+    pub pre_sha: String,
+    /// Total number of new/changed tests executed against the previous tree.
+    pub total: usize,
+    /// Names of the tests that passed on the previous tree (all of them —
+    /// the integral green is the proven fact of the class).
+    pub passed: Vec<String>,
+}
+
+/// Canonical token of the red-exemption class, as named in the GOST SPEC
+/// (§5.1, Clause 6): "aceite sobre comportamento já entregue".
+pub const ACEITE_CLASS_TOKEN: &str = "aceite-sobre-comportamento-entregue";
+
 /// One commit of a branch history, newest first, for structural verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCommit {
@@ -433,6 +451,87 @@ pub fn parse_red_proof_trailer(message: &str) -> Option<RedProofRecord> {
     None
 }
 
+/// Parses the class declaration of the red-exemption class (cccp#249) from
+/// a commit message: a body line `Aceite-Classe: aceite-sobre-comportamento-entregue
+/// <identification of the delivered behavior>`. Returns the identification
+/// text when the declaration is present and complete; a declaration without
+/// the behavior identification does not frame the cycle in the class.
+pub fn parse_aceite_class_declaration(message: &str) -> Option<String> {
+    for line in message.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Aceite-Classe:") {
+            let rest = rest.trim();
+            let after = rest.strip_prefix(ACEITE_CLASS_TOKEN)?;
+            // The token must end at a boundary (end, whitespace or a
+            // separator) — a longer glued word is another token.
+            if !after.is_empty()
+                && !after.starts_with(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == ':')
+            {
+                return None;
+            }
+            let identification = after
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == ':')
+                .trim();
+            if identification.is_empty() {
+                return None;
+            }
+            return Some(identification.to_string());
+        }
+    }
+    None
+}
+
+/// Serializes an acceptance proof record as the canonical commit trailer line.
+pub fn format_aceite_proof_trailer(record: &AceiteProofRecord) -> String {
+    format!(
+        "Aceite-Proof: pre={} tests={} passed={}",
+        record.pre_sha,
+        record.total,
+        record.passed.join(",")
+    )
+}
+
+/// Parses the `Aceite-Proof:` trailer from a commit message, if present and
+/// well-formed.
+pub fn parse_aceite_proof_trailer(message: &str) -> Option<AceiteProofRecord> {
+    for line in message.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Aceite-Proof:") {
+            let mut pre_sha: Option<String> = None;
+            let mut total: Option<usize> = None;
+            let mut passed: Option<Vec<String>> = None;
+            for token in rest.split_whitespace() {
+                if let Some(v) = token.strip_prefix("pre=") {
+                    if !v.is_empty() {
+                        pre_sha = Some(v.to_string());
+                    }
+                } else if let Some(v) = token.strip_prefix("tests=") {
+                    total = v.parse::<usize>().ok();
+                } else if let Some(v) = token.strip_prefix("passed=") {
+                    if !v.is_empty() {
+                        passed = Some(
+                            v.split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            let passed = passed?;
+            if passed.is_empty() {
+                return None;
+            }
+            return Some(AceiteProofRecord {
+                pre_sha: pre_sha?,
+                total: total?,
+                passed,
+            });
+        }
+    }
+    None
+}
+
 /// Locates the most recent ph4 commit in a newest-first history and validates
 /// its red proof trailer against the commit's real parent.
 fn locate_red_proof(commits: &[HistoryCommit]) -> Result<(usize, RedProofRecord), String> {
@@ -467,6 +566,67 @@ pub fn verify_red_proof_from_history(commits: &[HistoryCommit]) -> Result<RedPro
         Some(idx) if idx < ph4_idx => Ok(record),
         _ => Err(
             "ERR_RED_PROOF_NO_PH5: nenhum commit de fase 5 posterior ao ph4 foi encontrado."
+                .to_string(),
+        ),
+    }
+}
+
+/// Locates the most recent ph4 commit in a newest-first history and validates
+/// its acceptance proof trailer (cccp#249) against the commit's real parent.
+fn locate_aceite_proof(
+    commits: &[HistoryCommit],
+) -> Result<(usize, AceiteProofRecord), String> {
+    let ph4_idx = commits
+        .iter()
+        .position(|c| c.message.contains("- ph4)"))
+        .ok_or_else(|| {
+            "ERR_RED_PROOF_NO_PH4: nenhum commit de fase 4 encontrado no histórico da branch."
+                .to_string()
+        })?;
+    let ph4 = &commits[ph4_idx];
+    let record = parse_aceite_proof_trailer(&ph4.message).ok_or_else(|| {
+        "ERR_ACEITE_PROOF_MISSING: o commit da fase 4 não carrega o trailer 'Aceite-Proof:' — a prova substituta da classe não foi registrada.".to_string()
+    })?;
+    if !ph4.parent.starts_with(&record.pre_sha) && !record.pre_sha.starts_with(&ph4.parent) {
+        return Err(format!(
+            "ERR_ACEITE_PROOF_DIVERGENT: o trailer registra pre={} mas o pai real do commit ph4 é {}.",
+            record.pre_sha, ph4.parent
+        ));
+    }
+    Ok((ph4_idx, record))
+}
+
+/// Structural verification of the acceptance-class proof from branch history
+/// alone (cccp#249): a ph4 commit carrying a valid `Aceite-Proof:` trailer
+/// whose `pre` matches the ph4 commit's parent, the class declaration in the
+/// ph4 body and in an earlier ph3 commit of the same cycle, and a later ph5
+/// commit. The chain effect of the class (GOST §5.1, Clause 6): no artifact
+/// derived from the red proof may be demanded from such a cycle.
+pub fn verify_aceite_proof_from_history(
+    commits: &[HistoryCommit],
+) -> Result<AceiteProofRecord, String> {
+    let (ph4_idx, record) = locate_aceite_proof(commits)?;
+    if parse_aceite_class_declaration(&commits[ph4_idx].message).is_none() {
+        return Err(
+            "ERR_ACEITE_PROOF_NO_DECLARATION: o commit da fase 4 não reafirma a declaração da classe 'Aceite-Classe:' no corpo."
+                .to_string(),
+        );
+    }
+    let ph3_declared = commits[ph4_idx + 1..]
+        .iter()
+        .filter(|c| c.message.contains("- ph3)"))
+        .any(|c| parse_aceite_class_declaration(&c.message).is_some());
+    if !ph3_declared {
+        return Err(
+            "ERR_ACEITE_PROOF_NO_DECLARATION: nenhum commit da fase 3 do ciclo declara a classe 'Aceite-Classe:' no corpo."
+                .to_string(),
+        );
+    }
+    let ph5_idx = commits.iter().position(|c| c.message.contains("- ph5)"));
+    match ph5_idx {
+        Some(idx) if idx < ph4_idx => Ok(record),
+        _ => Err(
+            "ERR_ACEITE_PROOF_NO_PH5: nenhum commit de fase 5 posterior ao ph4 foi encontrado."
                 .to_string(),
         ),
     }
@@ -711,6 +871,20 @@ pub fn run_shell_test(root: &Path, rel_path: &str) -> bool {
     }
 }
 
+/// Outcome of executing the Phase 4 proof run against the previous tree:
+/// either an honest red (some new test fails — the common path of spec-207)
+/// or an integral green (every new test already passes there — the
+/// structural shape of the acceptance class of cccp#249, where the red is
+/// impossible because the behavior is already delivered).
+enum ProofRun {
+    Red(RedProofRecord),
+    BornGreen {
+        pre_sha: String,
+        total: usize,
+        passed: Vec<String>,
+    },
+}
+
 /// Executes the Phase 4 red proof: copies the staged test files into a
 /// temporary worktree at HEAD (the previous tree), runs each new test there
 /// and demands at least one failure.
@@ -718,8 +892,7 @@ fn execute_red_proof(
     dir: Option<&Path>,
     names: &[String],
     staged_files: &[String],
-    theme: &Theme,
-) -> Result<RedProofRecord, String> {
+) -> Result<ProofRun, String> {
     let root = dir.unwrap_or(Path::new("."));
     if !root.join("Cargo.toml").exists() {
         return Err(
@@ -831,18 +1004,18 @@ fn execute_red_proof(
 
     let failed = proof_result?;
     if failed.is_empty() {
-        return Err(format!(
-            "ERR_RED_PROOF_BORN_GREEN: todos os {} teste(s) novo(s) já passam na árvore anterior ({}). Teste que nasce verde não prova nada — ajuste o teste para falhar antes da implementação.",
-            names.len(),
-            theme.cyan(&pre_sha)
-        ));
+        return Ok(ProofRun::BornGreen {
+            pre_sha,
+            total: names.len(),
+            passed: names.to_vec(),
+        });
     }
 
-    Ok(RedProofRecord {
+    Ok(ProofRun::Red(RedProofRecord {
         pre_sha,
         total: names.len(),
         failed,
-    })
+    }))
 }
 
 /// Executes the Phase 4 red proof for a shell project (spec-207 shell
@@ -853,8 +1026,7 @@ fn execute_red_proof_shell(
     dir: Option<&Path>,
     test_paths: &[String],
     staged_files: &[String],
-    theme: &Theme,
-) -> Result<RedProofRecord, String> {
+) -> Result<ProofRun, String> {
     let head_full = get_head_sha(dir)?;
     let pre_sha: String = head_full.chars().take(12).collect();
 
@@ -950,33 +1122,39 @@ fn execute_red_proof_shell(
 
     let failed = proof_result?;
     if failed.is_empty() {
-        return Err(format!(
-            "ERR_RED_PROOF_BORN_GREEN: todos os {} teste(s) novo(s) já passam na árvore anterior ({}). Teste que nasce verde não prova nada — ajuste o teste para falhar antes da implementação.",
-            test_paths.len(),
-            theme.cyan(&pre_sha)
-        ));
+        return Ok(ProofRun::BornGreen {
+            pre_sha,
+            total: test_paths.len(),
+            passed: test_paths.to_vec(),
+        });
     }
 
-    Ok(RedProofRecord {
+    Ok(ProofRun::Red(RedProofRecord {
         pre_sha,
         total: test_paths.len(),
         failed,
-    })
+    }))
 }
 
-/// Phase 5 gate: validates the ph4 trailer from history and re-runs every
-/// test that was red, demanding all of them green on the current tree.
-/// Rust projects re-run via `cargo test`; shell projects (trailer names
-/// are paths under `tests/`, no root Cargo.toml) re-run each path directly
-/// — a shell suite name is never a cargo filter (e2e#108 episode).
-fn verify_phase5_green_gate(dir: Option<&Path>) -> Result<RedProofRecord, String> {
-    let root = dir.unwrap_or(Path::new("."));
-    let history = get_branch_history_with_parents(dir, "main");
-    let (_, record) = locate_red_proof(&history)?;
+/// The Phase 4 record a Phase 5 gate conferred: the common red proof of
+/// spec-207, or the substitute acceptance proof of the cccp#249 class.
+enum Phase5Proof {
+    Red(RedProofRecord),
+    Aceite(AceiteProofRecord),
+}
 
+/// Re-runs `names` on the current tree under the label of a proof family,
+/// demanding every one green; returns the names that do not pass. Rust
+/// projects re-run via `cargo test`; shell projects (trailer names are
+/// paths under `tests/`, no root Cargo.toml) re-run each path directly — a
+/// shell suite name is never a cargo filter (e2e#108 episode).
+fn rerun_demanding_green(
+    root: &Path,
+    names: &[String],
+    label: &str,
+) -> Result<Vec<String>, String> {
     let cargo = root.join("Cargo.toml").exists();
-    let shell_form =
-        !record.failed.is_empty() && record.failed.iter().all(|n| is_shell_test_name(n));
+    let shell_form = !names.is_empty() && names.iter().all(|n| is_shell_test_name(n));
     if !cargo && !shell_form {
         let stack = detect_other_stack_marker(root).unwrap_or("desconhecida");
         return Err(format!(
@@ -985,27 +1163,92 @@ fn verify_phase5_green_gate(dir: Option<&Path>) -> Result<RedProofRecord, String
         ));
     }
 
-    let mut still_red: Vec<String> = Vec::new();
-    for name in &record.failed {
+    let mut failing: Vec<String> = Vec::new();
+    for name in names {
         let passed = if shell_form && !cargo {
             run_shell_test(root, name)
         } else {
             run_single_test(root, name)
         };
         if passed {
-            println!("  Red-Proof: '{}' agora passa (verde ✓)", name);
+            println!("  {}: '{}' agora passa (verde ✓)", label, name);
         } else {
-            println!("  Red-Proof: '{}' AINDA falha na árvore atual", name);
-            still_red.push(name.clone());
+            println!("  {}: '{}' AINDA falha na árvore atual", label, name);
+            failing.push(name.clone());
         }
     }
-    if !still_red.is_empty() {
-        return Err(format!(
-            "ERR_RED_PROOF_STILL_RED: a fase 5 exige os testes da prova de vermelho verdes; ainda falham: {}.",
-            still_red.join(", ")
-        ));
+    Ok(failing)
+}
+
+/// Phase 5 gate: validates the ph4 record from history and re-runs its
+/// tests, demanding all of them green on the current tree. A ph4 carrying
+/// `Red-Proof:` follows spec-207; a ph4 carrying `Aceite-Proof:` follows
+/// the cccp#249 class — the chain effect of GOST §5.1 Clause 6: no
+/// red-derived artifact (in particular the `Red-Proof:` stamp) may be
+/// demanded from a class cycle, so the substitute record is conferred
+/// instead. A ph4 with neither record is refused as today.
+fn verify_phase5_green_gate(dir: Option<&Path>) -> Result<Phase5Proof, String> {
+    let root = dir.unwrap_or(Path::new("."));
+    let history = get_branch_history_with_parents(dir, "main");
+
+    // O registro que o ph4 mais recente carrega decide o caminho: com
+    // `Red-Proof:` vale a spec-207; com `Aceite-Proof:` vale a classe do
+    // gost#112; sem nenhum dos dois, a prova não foi registrada.
+    let ph4_idx = history
+        .iter()
+        .position(|c| c.message.contains("- ph4)"))
+        .ok_or_else(|| {
+            "ERR_RED_PROOF_NO_PH4: nenhum commit de fase 4 encontrado no histórico da branch."
+                .to_string()
+        })?;
+    let ph4_message = &history[ph4_idx].message;
+
+    if parse_red_proof_trailer(ph4_message).is_some() {
+        let (_, record) = locate_red_proof(&history)?;
+        let still_red = rerun_demanding_green(root, &record.failed, "Red-Proof")?;
+        if !still_red.is_empty() {
+            return Err(format!(
+                "ERR_RED_PROOF_STILL_RED: a fase 5 exige os testes da prova de vermelho verdes; ainda falham: {}.",
+                still_red.join(", ")
+            ));
+        }
+        Ok(Phase5Proof::Red(record))
+    } else if parse_aceite_proof_trailer(ph4_message).is_some() {
+        let (_, record) = locate_aceite_proof(&history)?;
+        let failing = rerun_demanding_green(root, &record.passed, "Aceite-Proof")?;
+        if !failing.is_empty() {
+            return Err(format!(
+                "ERR_ACEITE_PROOF_NOT_GREEN: a fase 5 exige o roteiro de aceite verde na árvore atual; ainda falham: {}.",
+                failing.join(", ")
+            ));
+        }
+        Ok(Phase5Proof::Aceite(record))
+    } else {
+        Err(
+            "ERR_RED_PROOF_MISSING: o commit da fase 4 não carrega o trailer 'Red-Proof:' — a prova de vermelho não foi registrada."
+                .to_string(),
+        )
     }
-    Ok(record)
+}
+
+/// True when the cycle is framed in the red-exemption class (cccp#249,
+/// GOST §5.1 Clause 6): the class declaration is present in the body of the
+/// most recent ph3 commit of the branch history AND reaffirmed in the body
+/// of the ph4 commit being made. Both declarations are required — one
+/// without the other does not frame the cycle.
+fn aceite_class_declared(dir: Option<&Path>, current_body: Option<&str>) -> bool {
+    let reaffirmed = current_body
+        .map(|b| parse_aceite_class_declaration(b).is_some())
+        .unwrap_or(false);
+    if !reaffirmed {
+        return false;
+    }
+    let history = get_branch_history_with_parents(dir, "main");
+    history
+        .iter()
+        .find(|c| c.message.contains("- ph3)"))
+        .map(|c| parse_aceite_class_declaration(&c.message).is_some())
+        .unwrap_or(false)
 }
 
 // ----------------------------------------------------------------------------
@@ -1649,7 +1892,7 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                         "  Executando Prova de Vermelho contra a árvore anterior ({} teste(s))...",
                         names.len()
                     );
-                    execute_red_proof(dir, &names, &staged_files, theme)
+                    execute_red_proof(dir, &names, &staged_files)
                 }
                 ProjectStack::Shell => {
                     let test_paths: Vec<String> =
@@ -1668,7 +1911,7 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                         "  Executando Prova de Vermelho (shell) contra a árvore anterior ({} teste(s))...",
                         test_paths.len()
                     );
-                    execute_red_proof_shell(dir, &test_paths, &staged_files, theme)
+                    execute_red_proof_shell(dir, &test_paths, &staged_files)
                 }
                 ProjectStack::Unsupported(stack) => Err(format!(
                     "ERR_RED_PROOF_UNSUPPORTED: a stack detectada '{}' ainda não tem forma de prova de vermelho executável definida (suportadas: Rust e shell). Consulte docs/spec-207-prova-de-vermelho-fase-4.md.",
@@ -1676,7 +1919,7 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                 )),
             };
             match proof_result {
-                Ok(record) => {
+                Ok(ProofRun::Red(record)) => {
                     println!(
                         "  {} Prova registrada: {} de {} teste(s) vermelhos na árvore anterior.",
                         theme.green("✓"),
@@ -1684,6 +1927,38 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                         record.total
                     );
                     red_proof_trailer = Some(format_red_proof_trailer(&record));
+                }
+                Ok(ProofRun::BornGreen {
+                    pre_sha,
+                    total,
+                    passed,
+                }) => {
+                    // Verde integral na árvore anterior: ou é a classe de
+                    // isenção do gost#112 (aceite sobre comportamento já
+                    // entregue), declarada na ph3 e reafirmada neste corpo —
+                    // e a prova substituta é registrada —, ou é o teste que
+                    // nasce verde e não prova nada (spec-207).
+                    if aceite_class_declared(dir, cz.body.as_deref()) {
+                        let record = AceiteProofRecord {
+                            pre_sha,
+                            total,
+                            passed,
+                        };
+                        println!(
+                            "  {} Classe de isenção do gost#112 reconhecida: prova substituta registrada ({} teste(s) verdes na árvore anterior, comportamento já entregue).",
+                            theme.green("✓"),
+                            record.total
+                        );
+                        red_proof_trailer = Some(format_aceite_proof_trailer(&record));
+                    } else {
+                        eprintln!(
+                            "{}: ERR_RED_PROOF_BORN_GREEN: todos os {} teste(s) novo(s) já passam na árvore anterior ({}). Teste que nasce verde não prova nada — ajuste o teste para falhar antes da implementação. (Se o ciclo é aceite sobre comportamento já entregue, declare a classe do gost#112 no corpo dos commits da ph3 e da ph4: docs/spec-249-classe-aceite-comportamento-entregue.md.)",
+                            theme.red_bold("Prova de Vermelho Barrada"),
+                            total,
+                            theme.cyan(&pre_sha)
+                        );
+                        return Some(ExitCode::FAILURE);
+                    }
                 }
                 Err(e) => {
                     eprintln!("{}: {}", theme.red_bold("Prova de Vermelho Barrada"), e);
@@ -1693,11 +1968,18 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
         } else if phase == DdtddPhase::Ph5 {
             println!("  Conferindo Prova de Vermelho da fase 4...");
             match verify_phase5_green_gate(dir) {
-                Ok(record) => {
+                Ok(Phase5Proof::Red(record)) => {
                     println!(
                         "  {} Prova conferida: os {} teste(s) vermelhos da fase 4 estão verdes.",
                         theme.green("✓"),
                         record.failed.len()
+                    );
+                }
+                Ok(Phase5Proof::Aceite(record)) => {
+                    println!(
+                        "  {} Prova substituta conferida (classe do gost#112): os {} teste(s) do roteiro de aceite estão verdes.",
+                        theme.green("✓"),
+                        record.passed.len()
                     );
                 }
                 Err(e) => {
@@ -1719,6 +2001,15 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
     } else {
         format_phase_commit(final_kind, cz.scope.as_deref(), summary, ticket_id, phase)
     };
+    // O corpo (--body) entra na mensagem entre o assunto e os trailers: é o
+    // canal das declarações normativas no corpo (ex.: a declaração da classe
+    // de isenção do gost#112, cccp#249). Sem --body, a mensagem não muda.
+    if let Some(body) = &cz.body {
+        let body = body.trim();
+        if !body.is_empty() {
+            formatted_msg = format!("{}\n\n{}", formatted_msg, body);
+        }
+    }
     if let Some(trailer) = &red_proof_trailer {
         formatted_msg = format!("{}\n\n{}", formatted_msg, trailer);
     }
