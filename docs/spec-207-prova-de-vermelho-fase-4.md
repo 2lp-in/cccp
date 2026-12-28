@@ -91,6 +91,20 @@ ph4 com trailer, `pre` bate com o pai do ph4 e existe commit ph5 posterior.
 É a repetição da prova que a CI faz a partir do histórico, sem reexecutar a
 árvore antiga; a reexecução viva acontece no portão da fase 5.
 
+## Classe de isenção — aceite sobre comportamento já entregue (cccp#249)
+
+A GOST §5.1, Cláusula 6, reconhece a classe **aceite sobre comportamento já
+entregue** (lumen/gost#112): em ciclo de aceite de degrau, o roteiro passa
+contra a árvore anterior por provar comportamento já mergeado, e o vermelho
+é estruturalmente impossível. Para um ciclo com a classe **declarada** no
+corpo dos commits da Fase 3 e da Fase 4 (`Aceite-Classe:
+aceite-sobre-comportamento-entregue <identificação>`), o verde integral na
+árvore anterior deixa de ser `ERR_RED_PROOF_BORN_GREEN`: a guarda registra
+o trailer substituto `Aceite-Proof: pre=<sha> tests=<n> passed=<nomes>` e a
+Fase 5 o confere em cadeia, sem cobrar `Red-Proof:`. Sem a declaração
+completa, esta spec vale integralmente. O mecanismo completo é a
+`docs/spec-249-classe-aceite-comportamento-entregue.md`.
+
 ## Fronteiras e decisões
 
 - **Executores suportados**: projetos Rust (`cargo test`) e projetos shell
