@@ -194,6 +194,38 @@ fn test_partition_fixture_chain_leaves_only_the_entry_point() {
 }
 
 #[test]
+fn test_partition_reference_glued_to_longer_name_does_not_count() {
+    // Menção colada a um nome maior nomeia OUTRO arquivo: o .bak do
+    // contrato e o mydocker.sh não são o contrato nem o dublê.
+    let tree = tree_of(&[
+        (
+            "tests/lemmy.sh",
+            "#!/bin/sh\ncp app.sh tests/contrato.sh.bak\nsh ./mydocker.sh || exit 1\nexit 1\n",
+        ),
+        ("tests/contrato.sh", "#!/bin/sh\nexit 1\n"),
+        (
+            "tests/stubs/docker.sh",
+            "#!/bin/sh\n[ -n \"$E2E_STUB_REDE\" ] || exit 1\n",
+        ),
+    ]);
+    assert_eq!(
+        shell_proof_suites(
+            &candidates(&[
+                "tests/lemmy.sh",
+                "tests/contrato.sh",
+                "tests/stubs/docker.sh"
+            ]),
+            &tree
+        ),
+        candidates(&[
+            "tests/lemmy.sh",
+            "tests/contrato.sh",
+            "tests/stubs/docker.sh"
+        ])
+    );
+}
+
+#[test]
 fn test_partition_preserves_order_and_accepts_empty() {
     let tree = tree_of(&[
         ("tests/z.sh", "#!/bin/sh\nexit 1\n"),
@@ -480,4 +512,34 @@ fn test_hybrid_cycle_with_stub_records_only_the_suite() {
     let (ok, out) = cccp(dir, &["commit", "-p", "5", "implementa o lemmy"]);
     assert!(ok, "ph5 híbrida com suíte verde deve avançar: {}", out);
     assert_ne!(git(dir, &["rev-parse", "HEAD"]), ph4_sha);
+}
+
+#[test]
+fn test_shell_cycle_note_referencing_suite_does_not_demote_it() {
+    let (tmp, _ph3_sha) = shell_fixture("nota");
+    let dir = tmp.path();
+
+    // Uma nota NÃO executável sob tests/ menciona a suíte pelo caminho:
+    // quem referencia, para a partição, é peça executável da árvore —
+    // a suíte continua suíte e é registrada como prova.
+    write_file(
+        dir,
+        "tests/README.md",
+        "# Suítes\n\nRode tests/contrato.sh para o contrato.\n",
+    );
+    write_script(dir, "tests/contrato.sh", "#!/bin/sh\nexit 1\n");
+    git(dir, &["add", "tests/README.md", "tests/contrato.sh"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "4", "suite com nota"]);
+    assert!(ok, "ph4 com suíte vermelha deve avançar: {}", out);
+    let ph4_msg = git(dir, &["log", "-1", "--format=%B"]);
+    assert!(
+        ph4_msg.contains("failed=tests/contrato.sh"),
+        "a suíte mencionada pela nota continua sendo a prova: {}",
+        ph4_msg
+    );
+    assert!(
+        ph4_msg.contains("tests=1"),
+        "o registro conta só a suíte: {}",
+        ph4_msg
+    );
 }

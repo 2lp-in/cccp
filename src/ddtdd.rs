@@ -818,6 +818,41 @@ pub fn extract_shell_test_paths_from_diff(diff: &str) -> Vec<String> {
     paths
 }
 
+/// Characters that glue a file name to a longer name: an occurrence of
+/// a path glued to one of these on either side names a different file
+/// (`tests/contrato.sh.bak`, `mydocker.sh`), not the candidate.
+fn is_name_glue(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'
+}
+
+/// True when `needle` occurs in `content` at a reference position: not
+/// glued to a longer file name before (a `/` before is fine — `./`, a
+/// prefix root) nor after (a `/` after would make it a longer path).
+fn contains_reference(content: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(pos) = content[start..].find(needle) {
+        let idx = start + pos;
+        let before_ok = content[..idx]
+            .chars()
+            .next_back()
+            .map(|c| !is_name_glue(c))
+            .unwrap_or(true);
+        let after_ok = content[idx + needle.len()..]
+            .chars()
+            .next()
+            .map(|c| !is_name_glue(c) && c != '/')
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// True when `content` references `candidate` in one of the forms a
 /// suite uses to load another file of the test tree: the root-relative
 /// path (`tests/stubs/docker.sh`), the `tests/`-relative path
@@ -825,17 +860,17 @@ pub fn extract_shell_test_paths_from_diff(diff: &str) -> Vec<String> {
 /// form only when `basename_unique`, because a shared name cannot name
 /// one file.
 fn content_references_candidate(content: &str, candidate: &str, basename_unique: bool) -> bool {
-    if content.contains(candidate) {
+    if contains_reference(content, candidate) {
         return true;
     }
     if let Some(rel) = candidate.strip_prefix("tests/") {
-        if rel.contains('/') && content.contains(rel) {
+        if rel.contains('/') && contains_reference(content, rel) {
             return true;
         }
     }
     if basename_unique {
         let base = candidate.rsplit('/').next().unwrap_or(candidate);
-        if content.contains(base) {
+        if contains_reference(content, base) {
             return true;
         }
     }
