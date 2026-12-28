@@ -886,10 +886,7 @@ fn content_references_candidate(content: &str, candidate: &str, basename_unique:
 /// that never turns green. `tree` carries (path, staged content) of
 /// every executable file of the indexed test tree; the partition is
 /// deterministic on that content — no name or directory heuristic.
-pub fn shell_proof_suites(
-    candidates: &[String],
-    tree: &[(String, String)],
-) -> Vec<String> {
+pub fn shell_proof_suites(candidates: &[String], tree: &[(String, String)]) -> Vec<String> {
     let mut suites: Vec<String> = Vec::new();
     for candidate in candidates {
         let base = candidate.rsplit('/').next().unwrap_or(candidate.as_str());
@@ -899,8 +896,7 @@ pub fn shell_proof_suites(
             .count()
             <= 1;
         let referenced = tree.iter().any(|(path, content)| {
-            path != candidate
-                && content_references_candidate(content, candidate, basename_unique)
+            path != candidate && content_references_candidate(content, candidate, basename_unique)
         });
         if !referenced {
             suites.push(candidate.clone());
@@ -941,10 +937,7 @@ fn indexed_test_tree_contents(dir: Option<&Path>) -> Vec<(String, String)> {
         }
         if let Ok(out) = cmd.output() {
             if out.status.success() {
-                tree.push((
-                    path,
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                ));
+                tree.push((path, String::from_utf8_lossy(&out.stdout).into_owned()));
             }
         }
     }

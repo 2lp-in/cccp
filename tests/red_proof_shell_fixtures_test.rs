@@ -35,10 +35,7 @@ fn candidates(paths: &[&str]) -> Vec<String> {
 
 #[test]
 fn test_partition_keeps_unreferenced_suite() {
-    let tree = tree_of(&[(
-        "tests/contrato.sh",
-        "#!/bin/sh\nexit 1\n",
-    )]);
+    let tree = tree_of(&[("tests/contrato.sh", "#!/bin/sh\nexit 1\n")]);
     assert_eq!(
         shell_proof_suites(&candidates(&["tests/contrato.sh"]), &tree),
         candidates(&["tests/contrato.sh"])
@@ -185,7 +182,7 @@ fn test_partition_fixture_chain_leaves_only_the_entry_point() {
             &candidates(&[
                 "tests/lemmy.sh",
                 "tests/apoio/monta.sh",
-                            "tests/stubs/docker.sh"
+                "tests/stubs/docker.sh"
             ]),
             &tree
         ),
@@ -235,10 +232,7 @@ fn test_partition_preserves_order_and_accepts_empty() {
         shell_proof_suites(&candidates(&["tests/z.sh", "tests/a.sh"]), &tree),
         candidates(&["tests/z.sh", "tests/a.sh"])
     );
-    assert_eq!(
-        shell_proof_suites(&candidates(&[]), &tree),
-        candidates(&[])
-    );
+    assert_eq!(shell_proof_suites(&candidates(&[]), &tree), candidates(&[]));
 }
 
 // ---------- Ciclo dirigido pelo binário (fixture shell) ----------
@@ -440,7 +434,8 @@ fn test_shell_ph4_with_only_a_stub_changed_has_no_proof() {
 /// Fixture híbrida: Cargo.toml na raiz + suítes shell (o repo da bancada
 /// é híbrido; a forma é a do conteúdo do ciclo, cccp#251).
 fn hybrid_fixture(tag: &str) -> (tempfile::TempDir, String) {
-    let tmp = tempfile::TempDir::with_prefix(format!("cccp_fixture_hib_{}_", tag)).expect("tempdir");
+    let tmp =
+        tempfile::TempDir::with_prefix(format!("cccp_fixture_hib_{}_", tag)).expect("tempdir");
     let dir = tmp.path();
     git(dir, &["init", "--initial-branch=main"]);
     git(dir, &["config", "user.name", "Test Comrade"]);
@@ -459,7 +454,11 @@ fn hybrid_fixture(tag: &str) -> (tempfile::TempDir, String) {
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "-m", "chore: init fixture"]);
     git(dir, &["checkout", "-b", "feat/999-prova-fixtures"]);
-    write_file(dir, "docs/spec.md", "# Spec do ciclo híbrido com fixtures\n");
+    write_file(
+        dir,
+        "docs/spec.md",
+        "# Spec do ciclo híbrido com fixtures\n",
+    );
     git(dir, &["add", "docs/spec.md"]);
     let (ok, out) = cccp(dir, &["commit", "-p", "3", "spec do ciclo hibrido"]);
     assert!(ok, "ph3 deve avançar: {}", out);
