@@ -818,6 +818,104 @@ pub fn extract_shell_test_paths_from_diff(diff: &str) -> Vec<String> {
     paths
 }
 
+/// True when `content` references `candidate` in one of the forms a
+/// suite uses to load another file of the test tree: the root-relative
+/// path (`tests/stubs/docker.sh`), the `tests/`-relative path
+/// (`stubs/docker.sh`), or the bare file name (`docker.sh`) — the name
+/// form only when `basename_unique`, because a shared name cannot name
+/// one file.
+fn content_references_candidate(content: &str, candidate: &str, basename_unique: bool) -> bool {
+    if content.contains(candidate) {
+        return true;
+    }
+    if let Some(rel) = candidate.strip_prefix("tests/") {
+        if rel.contains('/') && content.contains(rel) {
+            return true;
+        }
+    }
+    if basename_unique {
+        let base = candidate.rsplit('/').next().unwrap_or(candidate);
+        if content.contains(base) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The shell proof set of a Phase 4 stage (spec-207, cccp#267): among
+/// the executable candidates under `tests/`, the **suites** — those no
+/// other executable of the test tree references. An executable that
+/// another one loads is test mass (a fixture: a stub/double of an
+/// external command, a helper), not a proof: executed standalone it
+/// dies by design, and recording it would leave a "red" in the trailer
+/// that never turns green. `tree` carries (path, staged content) of
+/// every executable file of the indexed test tree; the partition is
+/// deterministic on that content — no name or directory heuristic.
+pub fn shell_proof_suites(
+    candidates: &[String],
+    tree: &[(String, String)],
+) -> Vec<String> {
+    let mut suites: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let base = candidate.rsplit('/').next().unwrap_or(candidate.as_str());
+        let basename_unique = tree
+            .iter()
+            .filter(|(p, _)| p.rsplit('/').next() == Some(base))
+            .count()
+            <= 1;
+        let referenced = tree.iter().any(|(path, content)| {
+            path != candidate
+                && content_references_candidate(content, candidate, basename_unique)
+        });
+        if !referenced {
+            suites.push(candidate.clone());
+        }
+    }
+    suites
+}
+
+/// (path, staged content) of every executable file under `tests/` in
+/// the git index — the test tree as the Phase 4 stage leaves it, which
+/// is the universe the suite/fixture partition reads (spec-207,
+/// cccp#267). Unreadable entries are skipped: a file that cannot be
+/// read cannot be a referrer, and the candidates themselves are read
+/// again by the proof execution proper.
+fn indexed_test_tree_contents(dir: Option<&Path>) -> Vec<(String, String)> {
+    let mut cmd = Command::new("git");
+    cmd.args(["ls-files", "-s", "--", "tests/"]);
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    let out = match cmd.output() {
+        Ok(o) if o.status.success() => o,
+        _ => return Vec::new(),
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut tree: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let Some((mode, path)) = parse_index_mode(line) else {
+            continue;
+        };
+        if !is_executable_mode(&mode) {
+            continue;
+        }
+        let mut cmd = Command::new("git");
+        cmd.args(["show", &format!(":{}", path)]);
+        if let Some(d) = dir {
+            cmd.current_dir(d);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                tree.push((
+                    path,
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                ));
+            }
+        }
+    }
+    tree
+}
+
 /// Parses one `git ls-files -s` output line (`<mode> <sha> <stage>\t<path>`)
 /// into (mode, path).
 pub fn parse_index_mode(line: &str) -> Option<(String, String)> {
@@ -1965,10 +2063,20 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
             // sob tests/ — nunca pela raiz do repo. Sem nenhuma família, a
             // classificação por marcadores só nomeia a recusa.
             let rust_names = extract_test_names_from_diff(&diff_text);
-            let shell_paths: Vec<String> = extract_shell_test_paths_from_diff(&diff_text)
+            let shell_candidates: Vec<String> = extract_shell_test_paths_from_diff(&diff_text)
                 .into_iter()
                 .filter(|p| is_staged_executable(dir, p))
                 .collect();
+            // O conjunto da prova shell é o das suítes (spec-207,
+            // cccp#267): executável que outra peça da árvore de testes
+            // carrega é fixture — entra no worktree como suporte, mas
+            // não é executado nem registrado.
+            let shell_paths: Vec<String> = if shell_candidates.is_empty() {
+                shell_candidates
+            } else {
+                let tree = indexed_test_tree_contents(dir);
+                shell_proof_suites(&shell_candidates, &tree)
+            };
             let proof_result = match decide_proof_form(rust_names.len(), shell_paths.len()) {
                 Some(ProofForm::Rust) => {
                     println!(
