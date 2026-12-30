@@ -189,6 +189,19 @@ fn test_fingerprint_distinguishes_added_from_removed() {
 }
 
 #[test]
+fn test_fingerprint_binds_file_paths() {
+    // O caminho do arquivo faz parte da forma canônica: o mesmo conteúdo
+    // provado em outro arquivo é outra mudança — sem o marcador de
+    // caminho, um trailer transplantado entre arquivos de mesmo conteúdo
+    // conferiria.
+    let outro_arquivo = DIFF_TESTE_NOVO.replace("tests/dobro_test.rs", "tests/outro_test.rs");
+    assert_ne!(
+        proof_diff_fingerprint(DIFF_TESTE_NOVO),
+        proof_diff_fingerprint(&outro_arquivo)
+    );
+}
+
+#[test]
 fn test_fingerprint_shape_is_short_hex_and_deterministic() {
     let fp = proof_diff_fingerprint(DIFF_TESTE_NOVO);
     assert_eq!(fp.len(), 16, "impressão deve ter 16 hex: {}", fp);
