@@ -463,17 +463,16 @@ pub fn extract_verified_test_names_from_diff(
     let mut current_file: Option<String> = None;
     let mut pending_attr = false;
 
-    let push_verified = |names: &mut Vec<String>,
-                         file: &Option<String>,
-                         candidate: Option<String>| {
-        if let (Some(file), Some(candidate)) = (file, candidate) {
-            if let Some(tests) = real_tests.get(file.as_str()) {
-                if tests.contains(&candidate) {
-                    push_unique_name(names, candidate);
+    let push_verified =
+        |names: &mut Vec<String>, file: &Option<String>, candidate: Option<String>| {
+            if let (Some(file), Some(candidate)) = (file, candidate) {
+                if let Some(tests) = real_tests.get(file.as_str()) {
+                    if tests.contains(&candidate) {
+                        push_unique_name(names, candidate);
+                    }
                 }
             }
-        }
-    };
+        };
 
     for line in diff.lines() {
         if let Some(path) = line.strip_prefix("+++ b/") {
@@ -516,9 +515,7 @@ pub fn extract_verified_test_names_from_diff(
             if pending_attr || candidate.is_some() {
                 push_verified(&mut names, &current_file, candidate.clone());
             }
-            if candidate.is_some() {
-                pending_attr = false;
-            } else if !code.is_empty() && !code.starts_with("#[") {
+            if candidate.is_some() || (!code.is_empty() && !code.starts_with("#[")) {
                 pending_attr = false;
             }
         }
@@ -893,10 +890,7 @@ fn get_staged_diff_text(dir: Option<&Path>) -> Result<String, String> {
 /// candidate only enters the record when the staged content of the same
 /// file marks it as a test. Files that cannot be read are left out —
 /// their candidates stay unverified and unrecorded.
-fn staged_file_contents(
-    dir: Option<&Path>,
-    files: &[String],
-) -> Vec<(String, String)> {
+fn staged_file_contents(dir: Option<&Path>, files: &[String]) -> Vec<(String, String)> {
     let mut contents: Vec<(String, String)> = Vec::new();
     for file in files {
         let mut cmd = Command::new("git");
@@ -1112,10 +1106,7 @@ fn run_single_test_outcome(root: &Path, name: &str) -> TestRunOutcome {
         .current_dir(root)
         .output();
     match output {
-        Ok(o) => classify_test_run(
-            &String::from_utf8_lossy(&o.stdout),
-            o.status.success(),
-        ),
+        Ok(o) => classify_test_run(&String::from_utf8_lossy(&o.stdout), o.status.success()),
         Err(_) => TestRunOutcome::NoRun,
     }
 }
@@ -1440,6 +1431,11 @@ enum ProofRun {
     },
 }
 
+/// The three name lists a red-proof run partitions the candidates into:
+/// proven failed, proven passed, and excluded (no executable test matched
+/// the name on the previous tree — cccp#254).
+type RedProofPartition = (Vec<String>, Vec<String>, Vec<String>);
+
 /// Executes the Phase 4 red proof: copies the staged test files into a
 /// temporary worktree at HEAD (the previous tree), runs each new test there
 /// and demands at least one failure.
@@ -1504,7 +1500,7 @@ fn execute_red_proof(
         ));
     }
 
-    let proof_result = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+    let proof_result = (|| -> Result<RedProofPartition, String> {
         // Copia a versão staged de cada arquivo de teste para o worktree.
         for file in &test_files {
             let mut cmd = Command::new("git");
@@ -2551,8 +2547,7 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
             // arquivo o marca como teste de verdade — função ajudante
             // nomeada por cabeçalho de hunk nunca entra no registro.
             let staged_contents = staged_file_contents(dir, &staged_files);
-            let rust_names =
-                extract_verified_test_names_from_diff(&diff_text, &staged_contents);
+            let rust_names = extract_verified_test_names_from_diff(&diff_text, &staged_contents);
             let shell_candidates: Vec<String> = extract_shell_test_paths_from_diff(&diff_text)
                 .into_iter()
                 .filter(|p| is_staged_executable(dir, p))

@@ -236,7 +236,10 @@ fn test_classify_run_outcomes() {
     assert!(test_run_proves_pass(pass, true));
 
     let failed = "running 1 test\ntest test_dobro ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
-    assert_eq!(classify_test_run(failed, false), TestRunOutcome::RanAndFailed);
+    assert_eq!(
+        classify_test_run(failed, false),
+        TestRunOutcome::RanAndFailed
+    );
     assert!(!test_run_proves_pass(failed, false));
 
     // Filtro que não casa teste nenhum: sucesso com tudo zero — não é
