@@ -99,11 +99,13 @@ Antes de gravar o commit da fase 4, o cccp:
 5. Registra a prova no corpo do commit da fase 4, em trailer verificável:
 
    ```
-   Red-Proof: pre=<sha-curto-de-HEAD> tests=<total> failed=<nome1,nome2>
+   Red-Proof: pre=<sha-curto-de-HEAD> tests=<total> failed=<nome1,nome2> fp=<impressão-digital>
    ```
 
    `pre` é o SHA de HEAD no momento da prova — que é o pai do commit ph4,
-   conferível depois a partir do histórico.
+   conferível depois a partir do histórico. `fp` é a impressão digital do
+   conteúdo da mudança da fase 4 (ver "Linhagem da prova após reescrita do
+   histórico"), cunhada no mesmo ato, sobre o diff do stage.
 
 ### Fase 5 (commit `-p 5`) — conferência
 
@@ -112,8 +114,11 @@ Antes de gravar o commit da fase 5, o cccp:
 1. Localiza o commit ph4 mais recente da branch e lê o trailer `Red-Proof:`.
    Sem trailer → **recusa** com `ERR_RED_PROOF_MISSING` (a prova da fase 4
    não foi registrada).
-2. Confere `pre` contra o pai real do commit ph4 (prefixo de SHA). Divergência
-   → `ERR_RED_PROOF_DIVERGENT`.
+2. Confere a linhagem da prova contra o commit ph4 atual: `pre` igual ao
+   pai real (prefixo de SHA) confere; `pre` diferente só confere pela
+   impressão digital `fp`, como define "Linhagem da prova após reescrita
+   do histórico". Sem nenhuma das duas conferências → recusa com
+   `ERR_RED_PROOF_DIVERGENT`.
 3. Reexecuta, na árvore atual, cada teste listado em `failed=` e **exige que
    todos passem**. Qualquer um ainda vermelho → **recusa** com
    `ERR_RED_PROOF_STILL_RED`.
@@ -138,10 +143,64 @@ um só: o do registro.
 ### Verificação a partir do histórico (CI)
 
 A função pública `verify_red_proof_from_history` recebe a lista de commits da
-branch `(sha, pai, mensagem)` e valida estruturalmente a prova: existe commit
-ph4 com trailer, `pre` bate com o pai do ph4 e existe commit ph5 posterior.
-É a repetição da prova que a CI faz a partir do histórico, sem reexecutar a
-árvore antiga; a reexecução viva acontece no portão da fase 5.
+branch `(sha, pai, mensagem, impressão digital do diff)` e valida
+estruturalmente a prova: existe commit ph4 com trailer, a linhagem confere
+(`pre` igual ao pai do ph4, ou `fp` igual à impressão digital do diff atual
+do ph4) e existe commit ph5 posterior. A impressão digital de cada commit é
+calculada por quem monta o histórico, a partir do git (`git diff <pai>
+<commit>` canonizado como na cunhagem); commit sem diff calculável carrega
+impressão vazia e só confere por `pre`. É a repetição da prova que a CI faz
+a partir do histórico, sem reexecutar a árvore antiga; a reexecução viva
+acontece no portão da fase 5.
+
+## Linhagem da prova após reescrita do histórico (cccp#276)
+
+A conferência original amarrava a prova à identidade do pai: `pre` tinha
+que ser o pai do commit ph4. Mas o rebase pré-merge é fluxo normal da
+fábrica — a branch rebaseia sobre a main a cada merge vizinho — e o rebase
+reescreve o commit ph4: pai novo, hash novo, **o mesmo conteúdo**. A guarda
+declarava `ERR_RED_PROOF_DIVERGENT` sobre uma prova íntegra, sem caminho
+sem `--force` (caso real: mandu#129, 2026-12-30 — a ph4 rebaseada tinha o
+mesmo conteúdo da registrada e a fase 5 barrou mesmo assim). A assimetria:
+a prova é **da branch**, mas a guarda a tratava como se fosse **do commit
+exato**.
+
+A prova passa a se validar pelo **conteúdo/linhagem**, não pela identidade
+do hash do pai:
+
+- **Impressão digital (`fp`)**: no ato da fase 4, o cccp canoniza o diff do
+  stage e grava o hash no trailer. A canonização é determinística: para
+  cada arquivo do diff, na ordem do diff, entram só as linhas removidas e
+  adicionadas (com o sinal), precedidas do caminho do arquivo. Ficam fora:
+  linhas de contexto, cabeçalhos de hunk e números de linha (é o que o
+  rebase muda sem mudar o conteúdo) e os arquivos de metadado de versão —
+  `VERSION`, `Cargo.toml` e `Cargo.lock`, por nome, em qualquer diretório —
+  cujos carimbos de versão o próprio cccp aplica ao gravar o commit, depois
+  da prova. O hash é SHA-256 sobre essa forma canônica, truncado nos
+  primeiros 16 hexadecimais.
+- **Conferência**: vale a primeira que casar —
+  1. `pre` igual ao pai real do commit ph4 (prefixo de SHA): o caminho de
+     sempre, para histórico não reescrito;
+  2. `pre` diferente, mas o trailer carrega `fp` e a impressão digital
+     recalculada sobre o diff atual do commit ph4 (`git diff <pai> <ph4>`,
+     mesma canonização) é igual: a linhagem sobreviveu à reescrita — o
+     conteúdo provado é o mesmo, só o pai mudou.
+  Sem nenhuma das duas → `ERR_RED_PROOF_DIVERGENT`, como antes.
+- **O fail-fast fica de pé**: o que a conferência por conteúdo barra é
+  exatamente a divergência real — conteúdo de teste alterado depois da
+  prova (o diff do ph4 muda, `fp` não casa) e trailer transplantado de
+  outro ciclo (o diff de destino é outro, `fp` não casa). E a conferência
+  de conteúdo da fase 5 não muda: os nomes de `failed=` são reexecutados e
+  exigidos verdes, como sempre.
+- **Trailers sem `fp`** (cunhados antes desta mudança): só conferem por
+  `pre`; rebaseados, divergem — sem compatibilidade silenciosa (fail-fast
+  anti-legado, GOST §2.3). Ciclo em voo nessa situação sai por novo commit
+  ph4 com a guarda nova ou pelo `--force` nomeado daquele ciclo, como já
+  era o rito dos registros anteriores a esta spec.
+- O trailer `Aceite-Proof:` (spec-249) compartilha o mecanismo do `pre` e,
+  por construção, o mesmo defeito após rebase; ele **não** é alterado por
+  este ticket — a extensão da impressão digital à classe de isenção fica
+  registrada como decisão pendente, fora deste escopo.
 
 ## Classe de isenção — aceite sobre comportamento já entregue (cccp#249)
 
@@ -207,6 +266,9 @@ Consequências:
 - **Commits `chore`/`ci`/`build`** seguem isentos (não têm fase 4/5).
 - Múltiplos commits ph4: vale o **mais recente** (cada commit ph4 prova os
   testes que ele próprio introduz; o portão da fase 5 confere o último).
+- Rebase da branch entre a fase 4 e a fase 5 **não** invalida a prova: a
+  linhagem confere pela impressão digital do conteúdo (cccp#276). Alterar
+  o conteúdo dos testes depois da fase 4 continua divergência nomeada.
 - O worktree temporário é removido em todos os caminhos (sucesso, vermelho
   recusado, erro) — nenhum estado parcial fica no repositório.
 - Bootstrap: ciclos abertos antes desta spec não têm trailer; o portão da

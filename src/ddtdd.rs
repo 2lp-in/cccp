@@ -275,6 +275,11 @@ pub struct RedProofRecord {
     pub total: usize,
     /// Names of the tests that failed on the previous tree (the red ones).
     pub failed: Vec<String>,
+    /// Content fingerprint of the ph4 change (`fp=` in the trailer,
+    /// cccp#276): the lineage anchor that survives a history rewrite —
+    /// see `proof_diff_fingerprint`. Absent in records minted before the
+    /// fingerprint existed; those verify strictly by `pre_sha`.
+    pub fingerprint: Option<String>,
 }
 
 /// Verifiable record of a Phase 4 substitute proof for the red-exemption
@@ -301,6 +306,12 @@ pub struct HistoryCommit {
     pub sha: String,
     pub parent: String,
     pub message: String,
+    /// Content fingerprint of this commit's diff against its parent
+    /// (`proof_diff_fingerprint` over `git diff <parent> <sha>`), computed
+    /// by whoever builds the history. Empty when the diff is not
+    /// computable (e.g. a root commit) — such a commit's proof then
+    /// verifies strictly by parent identity (cccp#276).
+    pub diff_fingerprint: String,
 }
 
 fn push_unique_name(names: &mut Vec<String>, name: String) {
@@ -401,13 +412,19 @@ pub fn is_test_file_path(path: &str) -> bool {
 }
 
 /// Serializes a red proof record as the canonical commit trailer line.
+/// The `fp=` token appears only when the record carries a fingerprint —
+/// records without one serialize exactly in the historical format.
 pub fn format_red_proof_trailer(record: &RedProofRecord) -> String {
-    format!(
+    let base = format!(
         "Red-Proof: pre={} tests={} failed={}",
         record.pre_sha,
         record.total,
         record.failed.join(",")
-    )
+    );
+    match &record.fingerprint {
+        Some(fp) => format!("{} fp={}", base, fp),
+        None => base,
+    }
 }
 
 /// Parses the `Red-Proof:` trailer from a commit message, if present and
@@ -419,10 +436,15 @@ pub fn parse_red_proof_trailer(message: &str) -> Option<RedProofRecord> {
             let mut pre_sha: Option<String> = None;
             let mut total: Option<usize> = None;
             let mut failed: Option<Vec<String>> = None;
+            let mut fingerprint: Option<String> = None;
             for token in rest.split_whitespace() {
                 if let Some(v) = token.strip_prefix("pre=") {
                     if !v.is_empty() {
                         pre_sha = Some(v.to_string());
+                    }
+                } else if let Some(v) = token.strip_prefix("fp=") {
+                    if !v.is_empty() {
+                        fingerprint = Some(v.to_string());
                     }
                 } else if let Some(v) = token.strip_prefix("tests=") {
                     total = v.parse::<usize>().ok();
@@ -445,10 +467,78 @@ pub fn parse_red_proof_trailer(message: &str) -> Option<RedProofRecord> {
                 pre_sha: pre_sha?,
                 total: total?,
                 failed,
+                fingerprint,
             });
         }
     }
     None
+}
+
+/// File names whose changes never enter the proof fingerprint, at any
+/// depth: the version metadata (`VERSION`, `Cargo.toml`, `Cargo.lock`).
+/// Their phase-4 changes are the cccp's own mechanical version stamps,
+/// applied when the commit is recorded — after the proof ran — so
+/// including them would make the minted fingerprint unmatchable by
+/// construction (cccp#276).
+fn is_version_metadata_file(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or("");
+    matches!(file_name, "VERSION" | "Cargo.toml" | "Cargo.lock")
+}
+
+/// Content fingerprint of a change, from its unified diff text (cccp#276,
+/// spec-207 "Linhagem da prova após reescrita do histórico").
+///
+/// Canonical form: for each file of the diff, in diff order, a `file:`
+/// marker with the file's path followed by its removed and added lines,
+/// sign included. Context lines, hunk headers and line numbers stay out —
+/// they are exactly what a rebase rewrites without touching the content —
+/// and so do the version metadata files (see `is_version_metadata_file`).
+/// The fingerprint is the first 16 hex digits of the SHA-256 of that form:
+/// identical content fingerprints identically across a rebase; any change
+/// to the proven content fingerprints differently.
+pub fn proof_diff_fingerprint(diff: &str) -> String {
+    let mut canonical = String::new();
+    let mut skipping_file = false;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.rsplit(" b/").next().unwrap_or("");
+            skipping_file = is_version_metadata_file(path);
+            if !skipping_file {
+                canonical.push_str("file:");
+                canonical.push_str(path);
+                canonical.push('\n');
+            }
+            continue;
+        }
+        if skipping_file {
+            continue;
+        }
+        if (line.starts_with('+') && !line.starts_with("+++"))
+            || (line.starts_with('-') && !line.starts_with("---"))
+        {
+            canonical.push_str(line);
+            canonical.push('\n');
+        }
+    }
+    let hex = crate::ci_pipeline::sha256_hex(canonical.as_bytes());
+    hex[..16].to_string()
+}
+
+/// Runs `git diff` with the flags the fingerprint is defined over
+/// (`--no-renames --no-color`, so both sides of a verification — the
+/// staged diff at mint time and the committed diff later — render the
+/// same change the same way) and returns its text; empty on any failure.
+fn git_diff_text(dir: Option<&Path>, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.args(["diff", "--no-renames", "--no-color"]);
+    cmd.args(args);
+    if let Some(d) = dir {
+        cmd.current_dir(d);
+    }
+    match cmd.output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        _ => String::new(),
+    }
 }
 
 /// Characters that may separate the class token from the behavior
@@ -535,7 +625,16 @@ pub fn parse_aceite_proof_trailer(message: &str) -> Option<AceiteProofRecord> {
 }
 
 /// Locates the most recent ph4 commit in a newest-first history and validates
-/// its red proof trailer against the commit's real parent.
+/// its red proof trailer's lineage against the commit as it stands today.
+///
+/// The lineage confers by the first match (cccp#276, spec-207): `pre`
+/// equal to the ph4 commit's real parent — the unrevised-history path —,
+/// or, when the history was rewritten (a rebase gives the ph4 a new
+/// parent), the trailer's `fp` fingerprint equal to the fingerprint of
+/// the ph4 commit's current diff. Neither match is divergence: the
+/// proven content changed after the proof, or the trailer was
+/// transplanted from another cycle. Records without `fp` (minted before
+/// the fingerprint) confer only by `pre` — no silent compatibility.
 fn locate_red_proof(commits: &[HistoryCommit]) -> Result<(usize, RedProofRecord), String> {
     let ph4_idx = commits
         .iter()
@@ -548,19 +647,36 @@ fn locate_red_proof(commits: &[HistoryCommit]) -> Result<(usize, RedProofRecord)
     let record = parse_red_proof_trailer(&ph4.message).ok_or_else(|| {
         "ERR_RED_PROOF_MISSING: o commit da fase 4 não carrega o trailer 'Red-Proof:' — a prova de vermelho não foi registrada.".to_string()
     })?;
-    if !ph4.parent.starts_with(&record.pre_sha) && !record.pre_sha.starts_with(&ph4.parent) {
+    let pre_matches =
+        ph4.parent.starts_with(&record.pre_sha) || record.pre_sha.starts_with(&ph4.parent);
+    if pre_matches {
+        return Ok((ph4_idx, record));
+    }
+    if let Some(fp) = &record.fingerprint {
+        if !ph4.diff_fingerprint.is_empty() && ph4.diff_fingerprint == *fp {
+            return Ok((ph4_idx, record));
+        }
+        let atual = if ph4.diff_fingerprint.is_empty() {
+            "não calculável".to_string()
+        } else {
+            ph4.diff_fingerprint.clone()
+        };
         return Err(format!(
-            "ERR_RED_PROOF_DIVERGENT: o trailer registra pre={} mas o pai real do commit ph4 é {}.",
-            record.pre_sha, ph4.parent
+            "ERR_RED_PROOF_DIVERGENT: o trailer registra pre={} mas o pai real do commit ph4 é {}; a impressão digital do conteúdo também diverge (fp={} × atual {}).",
+            record.pre_sha, ph4.parent, fp, atual
         ));
     }
-    Ok((ph4_idx, record))
+    Err(format!(
+        "ERR_RED_PROOF_DIVERGENT: o trailer registra pre={} mas o pai real do commit ph4 é {}.",
+        record.pre_sha, ph4.parent
+    ))
 }
 
 /// Structural verification of the red proof from branch history alone — the
 /// repetition of the proof that CI performs: a ph4 commit carrying a valid
-/// trailer whose `pre` matches the ph4 commit's parent, followed (later) by
-/// a ph5 commit.
+/// trailer whose lineage confers against the commit (`pre` matching its
+/// parent, or the `fp` fingerprint matching its current diff — cccp#276),
+/// followed (later) by a ph5 commit.
 pub fn verify_red_proof_from_history(commits: &[HistoryCommit]) -> Result<RedProofRecord, String> {
     let (ph4_idx, record) = locate_red_proof(commits)?;
     let ph5_idx = commits.iter().position(|c| c.message.contains("- ph5)"));
@@ -686,10 +802,19 @@ fn get_branch_history_with_parents(dir: Option<&Path>, base: &str) -> Vec<Histor
         let parent = parents.split_whitespace().next().unwrap_or("").to_string();
         let message = parts.next().unwrap_or("").trim().to_string();
         if !sha.is_empty() {
+            // A linhagem por conteúdo (cccp#276) confere contra a
+            // impressão digital do diff de cada commit, calculada aqui,
+            // onde o git está ao alcance; sem pai, não há diff.
+            let diff_fingerprint = if parent.is_empty() {
+                String::new()
+            } else {
+                proof_diff_fingerprint(&git_diff_text(dir, &[&parent, &sha]))
+            };
             commits.push(HistoryCommit {
                 sha,
                 parent,
                 message,
+                diff_fingerprint,
             });
         }
     }
@@ -1213,6 +1338,7 @@ fn execute_red_proof(
         pre_sha,
         total: names.len(),
         failed,
+        fingerprint: None,
     }))
 }
 
@@ -1331,6 +1457,7 @@ fn execute_red_proof_shell(
         pre_sha,
         total: test_paths.len(),
         failed,
+        fingerprint: None,
     }))
 }
 
@@ -1355,6 +1482,7 @@ fn execute_red_proof_mixed(
             pre_sha: r.pre_sha,
             total: r.total + s.total,
             failed: [r.failed, s.failed].concat(),
+            fingerprint: None,
         })),
         (ProofRun::BornGreen { total, .. }, ProofRun::Red(_)) => Err(format!(
             "ERR_RED_PROOF_BORN_GREEN: na forma mista, a família Rust nasceu verde ({} teste(s) já passam na árvore anterior) — teste que nasce verde não prova nada em nenhuma família, e o vermelho da outra família não o cobre.",
@@ -2181,7 +2309,13 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
                 },
             };
             match proof_result {
-                Ok(ProofRun::Red(record)) => {
+                Ok(ProofRun::Red(mut record)) => {
+                    // A linhagem por conteúdo (cccp#276): a impressão
+                    // digital do diff do stage é cunhada no trailer, no
+                    // mesmo ato da prova — é ela que confere a prova
+                    // depois que um rebase reescrever o commit ph4.
+                    let staged_fp_diff = git_diff_text(dir, &["--cached"]);
+                    record.fingerprint = Some(proof_diff_fingerprint(&staged_fp_diff));
                     println!(
                         "  {} Prova registrada: {} de {} teste(s) vermelhos na árvore anterior.",
                         theme.green("✓"),

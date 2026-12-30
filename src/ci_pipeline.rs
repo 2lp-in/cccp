@@ -375,7 +375,7 @@ fn format_now_iso8601() -> String {
     )
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     let hash = sha256_digest(data);
     let mut s = String::with_capacity(64);
     for b in hash {
