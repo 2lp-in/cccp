@@ -21,7 +21,10 @@ sem heurística:
   do stage, como na forma original desta spec.
 - **Família shell** — arquivos **executáveis** sob `tests/` novos/alterados
   no stage, nomeados pelo caminho relativo à raiz (ex.:
-  `tests/contrato.sh`; subdiretórios valem).
+  `tests/contrato.sh`; subdiretórios valem). O conjunto da prova é o das
+  **suítes** entre eles: executável que outra peça da árvore de testes
+  carrega é massa de teste (fixture), não prova — ver "Conjunto da prova
+  da família shell (cccp#267)".
 
 A decisão é a tabela:
 
@@ -153,6 +156,44 @@ o trailer substituto `Aceite-Proof: pre=<sha> tests=<n> passed=<nomes>` e a
 Fase 5 o confere em cadeia, sem cobrar `Red-Proof:`. Sem a declaração
 completa, esta spec vale integralmente. O mecanismo completo é a
 `docs/spec-249-classe-aceite-comportamento-entregue.md`.
+
+## Conjunto da prova da família shell (cccp#267)
+
+Nem todo executável sob `tests/` é uma suíte. Repositórios shell organizam
+**massa de teste** — dublês de comandos externos (`curl`, `docker`, …) e
+ajudantes que as suítes carregam ao montar o ambiente. Executado sozinho, o
+dublê morre por desenho (o ambiente que a suíte monta não existe), então
+tratá-lo como prova grava no trailer um "vermelho" que nunca fica verde: a
+fase 5 barra com `ERR_RED_PROOF_STILL_RED` sem causa real na árvore
+(medido ao vivo na bancada e2e_ap_federation, ciclo do e2e#130, com o
+cccp 3.3.0: a ph4 passou sem `--force`, mas a ph5 cobrou os stubs
+`tests/stubs/docker.sh` e `tests/stubs/lemmy-curl.sh` como se fossem
+suítes).
+
+O conjunto da prova é o das **suítes**, definido estruturalmente a partir
+do stage e da árvore de testes indexada, sem heurística de nome ou de
+diretório:
+
+- **fixture** — executável sob `tests/` **referenciado por outro arquivo
+  executável** da árvore de testes: pelo caminho relativo à raiz
+  (`tests/stubs/docker.sh`), pelo caminho relativo a `tests/`
+  (`stubs/docker.sh`) ou, quando o nome é único entre os candidatos, pelo
+  nome do arquivo (`docker.sh`). É a peça que outra peça carrega.
+- **suíte** — executável sob `tests/` que nenhuma outra peça referencia:
+  é o ponto de entrada que a prova executa.
+
+Consequências:
+
+- a fase 4 executa e registra **só as suítes**; as fixtures staged são
+  copiadas para o worktree da árvore anterior como suporte (as suítes as
+  carregam durante a prova), mas não são executadas como prova nem entram
+  no trailer — `tests=` e `failed=` contam suítes;
+- um stage que carrega **só fixtures** não carrega família shell: sem
+  suíte (e sem família Rust), a recusa é `ERR_RED_PROOF_NO_TESTS`, como
+  qualquer stage sem teste identificável;
+- a fase 5 não muda: ela confere o **registro** — reexecuta os nomes de
+  `failed=` e exige todos verdes. O conjunto certo nasce na fase 4, e o
+  espelho segue sendo o trailer.
 
 ## Fronteiras e decisões
 
