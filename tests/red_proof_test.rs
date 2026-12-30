@@ -103,6 +103,7 @@ fn test_red_proof_trailer_roundtrip() {
         pre_sha: "2d40136abcde".to_string(),
         total: 3,
         failed: vec!["test_dobro".to_string(), "test_triplo".to_string()],
+        fingerprint: None,
     };
     let trailer = format_red_proof_trailer(&record);
     assert_eq!(
@@ -128,16 +129,19 @@ fn history_valid() -> Vec<HistoryCommit> {
             sha: "ccc555".to_string(),
             parent: "bbb444".to_string(),
             message: "feat: implementa dobro (ref #207 - ph5)".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "bbb444".to_string(),
             parent: "aaa333".to_string(),
             message: "test: teste do dobro (ref #207 - ph4)\n\nRed-Proof: pre=aaa333 tests=1 failed=test_dobro".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "aaa333".to_string(),
             parent: "000000".to_string(),
             message: "docs: spec (ref #207 - ph3)".to_string(),
+            diff_fingerprint: String::new(),
         },
     ]
 }
@@ -191,11 +195,13 @@ fn test_verify_history_rejects_ph5_older_than_ph4() {
             sha: "bbb444".to_string(),
             parent: "aaa333".to_string(),
             message: "test: teste do dobro (ref #207 - ph4)\n\nRed-Proof: pre=aaa333 tests=1 failed=test_dobro".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "ccc555".to_string(),
             parent: "ddd666".to_string(),
             message: "feat: implementa dobro (ref #207 - ph5)".to_string(),
+            diff_fingerprint: String::new(),
         },
     ];
     let err = verify_red_proof_from_history(&h).unwrap_err();
@@ -226,6 +232,7 @@ fn test_verify_history_rejects_without_ph4() {
         sha: "ccc555".to_string(),
         parent: "aaa333".to_string(),
         message: "feat: implementa (ref #207 - ph5)".to_string(),
+        diff_fingerprint: String::new(),
     }];
     let err = verify_red_proof_from_history(&h).unwrap_err();
     assert!(err.contains("ERR_RED_PROOF_NO_PH4"), "erro: {}", err);
@@ -297,16 +304,19 @@ fn aceite_history_valid() -> Vec<HistoryCommit> {
             sha: "ddd777".to_string(),
             parent: "ccc666".to_string(),
             message: "docs: resultado do roteiro de aceite (ref #249 - ph5)".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "ccc666".to_string(),
             parent: "bbb555".to_string(),
             message: "test: roteiro de aceite do degrau (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau\n\nAceite-Proof: pre=bbb555 tests=2 passed=test_aceite_a,test_aceite_b".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "bbb555".to_string(),
             parent: "aaa444".to_string(),
             message: "docs: spec do aceite (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro de aceite do degrau".to_string(),
+            diff_fingerprint: String::new(),
         },
     ]
 }
@@ -405,16 +415,19 @@ fn test_verify_aceite_history_rejects_ph5_older_than_ph4() {
             sha: "ccc666".to_string(),
             parent: "bbb555".to_string(),
             message: "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=bbb555 tests=1 passed=test_aceite_a".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "bbb555".to_string(),
             parent: "aaa444".to_string(),
             message: "docs: resultado (ref #249 - ph5)".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "aaa444".to_string(),
             parent: "000000".to_string(),
             message: "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro".to_string(),
+            diff_fingerprint: String::new(),
         },
     ];
     let err = verify_aceite_proof_from_history(&h).unwrap_err();
@@ -444,11 +457,13 @@ fn test_verify_aceite_history_rejects_ph5_cited_only_inside_ph4() {
             sha: "ccc666".to_string(),
             parent: "bbb555".to_string(),
             message: "test: roteiro (ref #249 - ph4)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro\n\nAceite-Proof: pre=bbb555 tests=1 passed=test_aceite_a\n\nFecha com o (ref #249 - ph5).".to_string(),
+            diff_fingerprint: String::new(),
         },
         HistoryCommit {
             sha: "bbb555".to_string(),
             parent: "aaa444".to_string(),
             message: "docs: spec (ref #249 - ph3)\n\nAceite-Classe: aceite-sobre-comportamento-entregue roteiro".to_string(),
+            diff_fingerprint: String::new(),
         },
     ];
     let err = verify_aceite_proof_from_history(&h).unwrap_err();

@@ -422,6 +422,9 @@ fn test_red_proof_cycle_survives_rebase_and_bars_tampered_content() {
     );
 
     // --- Segundo ciclo, mesmo fixture: conteúdo adulterado após a prova ---
+    // A branch nasce da main (não da branch do primeiro ciclo), pra o
+    // rebase do segundo ato não repassar o ciclo inteiro anterior.
+    git(dir, &["checkout", "main"]);
     git(dir, &["checkout", "-b", "feat/1000-prova-adulterada"]);
     write(dir, "docs/spec2.md", "# Spec do ciclo adulterado\n");
     git(dir, &["add", "docs/spec2.md"]);
@@ -442,7 +445,7 @@ fn test_red_proof_cycle_survives_rebase_and_bars_tampered_content() {
     write(
         dir,
         "src/lib.rs",
-        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn triplo(x: i32) -> i32 {\n    3 * x\n}\n\npub fn dobro(x: i32) -> i32 {\n    2 * x\n}\n\npub fn quintuplo(x: i32) -> i32 {\n    5 * x\n}\n",
+        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn triplo(x: i32) -> i32 {\n    3 * x\n}\n\npub fn quintuplo(x: i32) -> i32 {\n    5 * x\n}\n",
     );
     git(dir, &["add", "src/lib.rs"]);
     git(dir, &["commit", "-m", "feat: outro avanço vizinho"]);
@@ -466,7 +469,7 @@ fn test_red_proof_cycle_survives_rebase_and_bars_tampered_content() {
     write(
         dir,
         "src/lib.rs",
-        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn triplo(x: i32) -> i32 {\n    3 * x\n}\n\npub fn dobro(x: i32) -> i32 {\n    2 * x\n}\n\npub fn quintuplo(x: i32) -> i32 {\n    5 * x\n}\n\npub fn quadruplo(x: i32) -> i32 {\n    4 * x\n}\n",
+        "pub fn somar(a: i32, b: i32) -> i32 {\n    a + b\n}\n\npub fn triplo(x: i32) -> i32 {\n    3 * x\n}\n\npub fn quintuplo(x: i32) -> i32 {\n    5 * x\n}\n\npub fn quadruplo(x: i32) -> i32 {\n    4 * x\n}\n",
     );
     git(dir, &["add", "src/lib.rs"]);
     let head_antes = git(dir, &["rev-parse", "HEAD"]);
