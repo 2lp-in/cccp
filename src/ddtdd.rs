@@ -342,6 +342,11 @@ fn extract_fn_name(code: &str) -> Option<String> {
 /// - hunk headers (`@@ ... @@ fn <name>`) naming the function enclosing a
 ///   change, but only inside test files (production files would otherwise
 ///   leak production function names).
+///
+/// These are **candidates**, not tests: since cccp#254 the Phase 4 gate
+/// uses [`extract_verified_test_names_from_diff`], which only records a
+/// candidate that the staged content of the same file marks as a test —
+/// a hunk header routinely names a helper function instead.
 pub fn extract_test_names_from_diff(diff: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut current_file: Option<String> = None;
@@ -392,6 +397,129 @@ pub fn extract_test_names_from_diff(diff: &str) -> Vec<String> {
                 } else if !code.is_empty() && !code.starts_with("#[") {
                     pending_attr = false;
                 }
+            }
+        }
+    }
+    names
+}
+
+/// True when a trimmed source line opens a test attribute
+/// (`#[test]`, `#[test(...)]`, `#[tokio::test]`) — the same spellings the
+/// diff extraction recognizes.
+fn is_test_attribute_line(code: &str) -> bool {
+    code.starts_with("#[test]") || code.starts_with("#[test(") || code.starts_with("#[tokio::test]")
+}
+
+/// Names of the functions in a whole source file that are actually tests:
+/// a `fn` whose immediately preceding attribute block carries a test
+/// attribute (cccp#254). Attribute lines, blank lines and `//` comments
+/// (doc comments included) keep the attribute pending; the first `fn`
+/// consumes it; any other code line drops it. Helper functions — the
+/// `fn`s without a test attribute that poisoned the records of
+/// cccp#254/#258/#271/#274 — never appear here.
+pub fn test_fn_names_in_source(source: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut pending_attr = false;
+    for line in source.lines() {
+        let code = line.trim();
+        if is_test_attribute_line(code) {
+            pending_attr = true;
+            continue;
+        }
+        if code.starts_with("#[") || code.starts_with("//") || code.is_empty() {
+            continue;
+        }
+        if pending_attr {
+            if let Some(name) = extract_fn_name(code) {
+                push_unique_name(&mut names, name);
+            }
+        }
+        pending_attr = false;
+    }
+    names
+}
+
+/// Verified variant of [`extract_test_names_from_diff`] used by the Phase
+/// 4 gate (cccp#254, spec-207 "Nomes da prova: só testes de verdade"):
+/// the diff yields **candidates** — test attributes, hunk headers and
+/// `fn` lines added — but a candidate only enters the proof when it is a
+/// real test in the staged content **of the same file**, as decided by
+/// [`test_fn_names_in_source`]. Hunk headers name the function enclosing
+/// a change, which in a test file is routinely a helper or a neighboring
+/// test; without this verification those names entered the record and
+/// could never prove green again. A staged file whose content was not
+/// provided contributes no names: unverified, unrecorded.
+pub fn extract_verified_test_names_from_diff(
+    diff: &str,
+    staged_contents: &[(String, String)],
+) -> Vec<String> {
+    let mut real_tests: std::collections::HashMap<&str, Vec<String>> =
+        std::collections::HashMap::new();
+    for (path, content) in staged_contents {
+        real_tests.insert(path.as_str(), test_fn_names_in_source(content));
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    let mut current_file: Option<String> = None;
+    let mut pending_attr = false;
+
+    let push_verified = |names: &mut Vec<String>,
+                         file: &Option<String>,
+                         candidate: Option<String>| {
+        if let (Some(file), Some(candidate)) = (file, candidate) {
+            if let Some(tests) = real_tests.get(file.as_str()) {
+                if tests.contains(&candidate) {
+                    push_unique_name(names, candidate);
+                }
+            }
+        }
+    };
+
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            current_file = Some(path.trim().to_string());
+            pending_attr = false;
+            continue;
+        }
+        if line.starts_with("diff ") {
+            current_file = None;
+            pending_attr = false;
+            continue;
+        }
+        if line.starts_with("@@") {
+            let in_test_file = current_file
+                .as_deref()
+                .map(is_test_file_path)
+                .unwrap_or(false);
+            if in_test_file {
+                if let Some(pos) = line.rfind("@@") {
+                    let candidate = extract_fn_name(&line[pos + 2..]);
+                    push_verified(&mut names, &current_file, candidate);
+                }
+            }
+            pending_attr = false;
+            continue;
+        }
+        if line.starts_with("---") {
+            continue;
+        }
+        if let Some(added) = line.strip_prefix('+') {
+            let code = added.trim();
+            if is_test_attribute_line(code) {
+                pending_attr = true;
+                continue;
+            }
+            // Toda linha `fn` adicionada é candidata (resgata o teste real
+            // cujo atributo ficou fora do diff — cccp#258); a verificação
+            // contra o conteúdo é quem separa teste de ajudante.
+            let candidate = extract_fn_name(code);
+            if pending_attr || candidate.is_some() {
+                push_verified(&mut names, &current_file, candidate.clone());
+            }
+            if candidate.is_some() {
+                pending_attr = false;
+            } else if !code.is_empty() && !code.starts_with("#[") {
+                pending_attr = false;
             }
         }
     }
@@ -760,6 +888,34 @@ fn get_staged_diff_text(dir: Option<&Path>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+/// Staged content (`git show :<file>`) of each staged file, for the
+/// verified test-name extraction of the Phase 4 proof (cccp#254): a diff
+/// candidate only enters the record when the staged content of the same
+/// file marks it as a test. Files that cannot be read are left out —
+/// their candidates stay unverified and unrecorded.
+fn staged_file_contents(
+    dir: Option<&Path>,
+    files: &[String],
+) -> Vec<(String, String)> {
+    let mut contents: Vec<(String, String)> = Vec::new();
+    for file in files {
+        let mut cmd = Command::new("git");
+        cmd.args(["show", &format!(":{}", file)]);
+        if let Some(d) = dir {
+            cmd.current_dir(d);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                contents.push((
+                    file.clone(),
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                ));
+            }
+        }
+    }
+    contents
+}
+
 fn get_head_sha(dir: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new("git");
     cmd.args(["rev-parse", "HEAD"]);
@@ -821,17 +977,89 @@ fn get_branch_history_with_parents(dir: Option<&Path>, base: &str) -> Vec<Histor
     commits
 }
 
-/// Decides whether a `cargo test` run proves the filtered test passed: the
-/// process must have succeeded AND at least one suite must report `ok` with
-/// a non-zero pass count. A filter that matches nothing exits 0 with only
-/// "0 passed" lines — that is "not proven", never a pass.
-pub fn test_run_proves_pass(output: &str, success: bool) -> bool {
-    if !success {
-        return false;
+/// Classified outcome of one filtered `cargo test` run (cccp#254,
+/// spec-207 "Nomes da prova: só testes de verdade"). The historical bool
+/// verdict merged three different facts into "not proven green": the test
+/// ran and failed; the target never ran (compile error); and the filter
+/// matched **no test at all** — the signature of a recorded name that is
+/// not a test, which the bool stamped `failed=` in Phase 4 and
+/// `ERR_RED_PROOF_STILL_RED` forever in Phase 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestRunOutcome {
+    /// At least one test executed and passed, nothing failed.
+    ProvenPass,
+    /// At least one executed test failed.
+    RanAndFailed,
+    /// The filter matched only ignored tests: no green proven (the
+    /// cccp#275 territory — behavior preserved), but a test does exist.
+    MatchedNotRun,
+    /// The run succeeded and every suite reported zero passed, failed and
+    /// ignored: the filter matched no test — the name is not a test.
+    NoMatch,
+    /// No `test result:` line at all: the run never executed (compile
+    /// error, cargo failure). In Phase 4 this is the legitimate red of a
+    /// real test whose API does not exist yet.
+    NoRun,
+}
+
+/// Parses one `<n>` count of a `test result:` summary segment, given the
+/// segment text after `test result:` (`" ok. 1 passed; 0 failed; ..."`):
+/// the count is the numeric token immediately before the label token.
+fn parse_result_count(segment: &str, label: &str) -> u64 {
+    for part in segment.split(';') {
+        let tokens: Vec<&str> = part.split_whitespace().collect();
+        for pair in tokens.windows(2) {
+            if pair[1] == label {
+                return pair[0].parse::<u64>().unwrap_or(0);
+            }
+        }
     }
-    output
-        .lines()
-        .any(|l| l.contains("test result: ok") && !l.contains("0 passed"))
+    0
+}
+
+/// Classifies a filtered `cargo test` run from its stdout and exit
+/// status, summing every suite's `test result:` line (a filter run spans
+/// lib, bins and each integration target).
+pub fn classify_test_run(output: &str, success: bool) -> TestRunOutcome {
+    let mut saw_result = false;
+    let mut passed: u64 = 0;
+    let mut failed: u64 = 0;
+    let mut ignored: u64 = 0;
+    for line in output.lines() {
+        if let Some(rest) = line.split("test result:").nth(1) {
+            saw_result = true;
+            passed += parse_result_count(rest, "passed");
+            failed += parse_result_count(rest, "failed");
+            ignored += parse_result_count(rest, "ignored");
+        }
+    }
+    if !saw_result {
+        return TestRunOutcome::NoRun;
+    }
+    if failed > 0 {
+        return TestRunOutcome::RanAndFailed;
+    }
+    if success && passed > 0 {
+        return TestRunOutcome::ProvenPass;
+    }
+    if passed == 0 && ignored == 0 {
+        // Todas as linhas de resultado em zero: ou o filtro não casou
+        // teste nenhum (sucesso), ou algo abortou sem executar (falha).
+        return if success {
+            TestRunOutcome::NoMatch
+        } else {
+            TestRunOutcome::NoRun
+        };
+    }
+    TestRunOutcome::MatchedNotRun
+}
+
+/// Decides whether a `cargo test` run proves the filtered test passed: the
+/// classified outcome must be [`TestRunOutcome::ProvenPass`]. A filter
+/// that matches nothing exits 0 with only "0 passed" lines — that is
+/// "not proven", never a pass.
+pub fn test_run_proves_pass(output: &str, success: bool) -> bool {
+    classify_test_run(output, success) == TestRunOutcome::ProvenPass
 }
 
 /// True when a root `Cargo.toml` text declares the `[workspace]` table —
@@ -871,20 +1099,24 @@ pub fn cargo_test_filter_args(workspace: bool, name: &str) -> Vec<String> {
     args
 }
 
-/// Runs a single named test with `cargo test` in `root`; returns true only
-/// when the run proves the test passed (see `test_run_proves_pass`). In a
-/// workspace root the run covers the whole workspace (cccp#260): plain
-/// `cargo test` at a package root never collects member-crate tests, so a
-/// member test would be unprovable green in the phase 5 mirror — and its
-/// phase 4 red would be absence of collection, not execution.
-fn run_single_test(root: &Path, name: &str) -> bool {
+/// Runs a single named test with `cargo test` in `root` and classifies
+/// the outcome (see `classify_test_run`). In a workspace root the run
+/// covers the whole workspace (cccp#260): plain `cargo test` at a package
+/// root never collects member-crate tests, so a member test would be
+/// unprovable green in the phase 5 mirror — and its phase 4 red would be
+/// absence of collection, not execution. A cargo invocation failure is
+/// `NoRun`: the execution never happened.
+fn run_single_test_outcome(root: &Path, name: &str) -> TestRunOutcome {
     let output = Command::new("cargo")
         .args(cargo_test_filter_args(root_declares_workspace(root), name))
         .current_dir(root)
         .output();
     match output {
-        Ok(o) => test_run_proves_pass(&String::from_utf8_lossy(&o.stdout), o.status.success()),
-        Err(_) => false,
+        Ok(o) => classify_test_run(
+            &String::from_utf8_lossy(&o.stdout),
+            o.status.success(),
+        ),
+        Err(_) => TestRunOutcome::NoRun,
     }
 }
 
@@ -1272,7 +1504,7 @@ fn execute_red_proof(
         ));
     }
 
-    let proof_result = (|| -> Result<Vec<String>, String> {
+    let proof_result = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
         // Copia a versão staged de cada arquivo de teste para o worktree.
         for file in &test_files {
             let mut cmd = Command::new("git");
@@ -1296,19 +1528,35 @@ fn execute_red_proof(
         }
 
         let mut failed: Vec<String> = Vec::new();
+        let mut passed: Vec<String> = Vec::new();
+        let mut excluded: Vec<String> = Vec::new();
         for name in names {
-            let passed = run_single_test(&wt_path, name);
-            if passed {
-                println!("  Red-Proof: '{}' PASSOU na árvore anterior (verde)", name);
-            } else {
-                println!(
-                    "  Red-Proof: '{}' FALHOU na árvore anterior (vermelho ✓)",
-                    name
-                );
-                failed.push(name.clone());
+            match run_single_test_outcome(&wt_path, name) {
+                TestRunOutcome::ProvenPass => {
+                    println!("  Red-Proof: '{}' PASSOU na árvore anterior (verde)", name);
+                    passed.push(name.clone());
+                }
+                TestRunOutcome::NoMatch => {
+                    // O filtro não executou teste nenhum: o nome não é um
+                    // teste executável naquela árvore (cccp#254). Registrar
+                    // como vermelho fabricaria prova — sai do registro, com
+                    // aviso nomeado.
+                    println!(
+                        "  Red-Proof: '{}' não corresponde a nenhum teste executável na árvore anterior — fora do registro (não é um teste)",
+                        name
+                    );
+                    excluded.push(name.clone());
+                }
+                _ => {
+                    println!(
+                        "  Red-Proof: '{}' FALHOU na árvore anterior (vermelho ✓)",
+                        name
+                    );
+                    failed.push(name.clone());
+                }
             }
         }
-        Ok(failed)
+        Ok((failed, passed, excluded))
     })();
 
     // Limpeza do worktree em todos os caminhos.
@@ -1325,18 +1573,26 @@ fn execute_red_proof(
     }
     let _ = prune_cmd.output();
 
-    let failed = proof_result?;
+    let (failed, passed, excluded) = proof_result?;
+    if failed.is_empty() && passed.is_empty() {
+        return Err(format!(
+            "ERR_RED_PROOF_NO_TESTS: nenhum dos nomes candidatos corresponde a um teste executável na árvore anterior ({} excluído(s) por não casarem nenhum teste: {}). A fase 4 exige teste de verdade comprovadamente falho (docs/spec-207-prova-de-vermelho-fase-4.md).",
+            excluded.len(),
+            excluded.join(", ")
+        ));
+    }
+    let total = failed.len() + passed.len();
     if failed.is_empty() {
         return Ok(ProofRun::BornGreen {
             pre_sha,
-            total: names.len(),
-            passed: names.to_vec(),
+            total,
+            passed,
         });
     }
 
     Ok(ProofRun::Red(RedProofRecord {
         pre_sha,
-        total: names.len(),
+        total,
         failed,
         fingerprint: None,
     }))
@@ -1541,18 +1797,49 @@ fn rerun_demanding_green(
     }
 
     let mut failing: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
     for name in names {
-        let passed = if is_shell_test_name(name) {
-            run_shell_test(root, name)
-        } else {
-            run_single_test(root, name)
-        };
-        if passed {
-            println!("  {}: '{}' agora passa (verde ✓)", label, name);
-        } else {
-            println!("  {}: '{}' AINDA falha na árvore atual", label, name);
-            failing.push(name.clone());
+        if is_shell_test_name(name) {
+            if run_shell_test(root, name) {
+                println!("  {}: '{}' agora passa (verde ✓)", label, name);
+            } else {
+                println!("  {}: '{}' AINDA falha na árvore atual", label, name);
+                failing.push(name.clone());
+            }
+            continue;
         }
+        match run_single_test_outcome(root, name) {
+            TestRunOutcome::ProvenPass => {
+                println!("  {}: '{}' agora passa (verde ✓)", label, name);
+            }
+            TestRunOutcome::NoMatch => {
+                // O nome registrado não corresponde a nenhum teste da
+                // árvore atual: não é um teste ainda vermelho, é um
+                // registro defeituoso (cccp#254) — erro próprio, nomeando
+                // o registro, nunca ERR_RED_PROOF_STILL_RED.
+                println!(
+                    "  {}: '{}' não corresponde a nenhum teste da árvore atual (registro defeituoso)",
+                    label, name
+                );
+                unknown.push(name.clone());
+            }
+            _ => {
+                println!("  {}: '{}' AINDA falha na árvore atual", label, name);
+                failing.push(name.clone());
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        let code = if label == "Aceite-Proof" {
+            "ERR_ACEITE_PROOF_UNKNOWN_TEST"
+        } else {
+            "ERR_RED_PROOF_UNKNOWN_TEST"
+        };
+        return Err(format!(
+            "{}: o registro da fase 4 nomeia como teste(s) nome(s) que não correspondem a nenhum teste da árvore atual: {}. Registro defeituoso — capturas antigas registravam nomes de funções ajudantes como se fossem testes (cccp#254). Refaça a fase 4 com a captura corrigida para cunhar um registro válido.",
+            code,
+            unknown.join(", ")
+        ));
     }
     Ok(failing)
 }
@@ -2259,7 +2546,13 @@ pub fn handle_commit(cz: &CommitArgs, dir: Option<&Path>, theme: &Theme) -> Opti
             // carrega — Rust por nomes de #[test], shell por executáveis
             // sob tests/ — nunca pela raiz do repo. Sem nenhuma família, a
             // classificação por marcadores só nomeia a recusa.
-            let rust_names = extract_test_names_from_diff(&diff_text);
+            // Captura verificada (cccp#254): o diff só produz candidatos;
+            // nome entra na prova quando o conteúdo staged do mesmo
+            // arquivo o marca como teste de verdade — função ajudante
+            // nomeada por cabeçalho de hunk nunca entra no registro.
+            let staged_contents = staged_file_contents(dir, &staged_files);
+            let rust_names =
+                extract_verified_test_names_from_diff(&diff_text, &staged_contents);
             let shell_candidates: Vec<String> = extract_shell_test_paths_from_diff(&diff_text)
                 .into_iter()
                 .filter(|p| is_staged_executable(dir, p))

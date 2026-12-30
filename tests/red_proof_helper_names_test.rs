@@ -369,9 +369,12 @@ fn test_cycle_helper_name_never_enters_trailer() {
     let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste do triplo"]);
     assert!(ok, "ph4 deve avançar com o vermelho legítimo: {}", out);
     let trailer = trailer_of(dir, "HEAD");
+    // O teste real está no registro; a ajudante, nunca. (O teste vizinho
+    // preexistente pode aparecer: o alvo inteiro não compila na árvore
+    // anterior, então ele também está vermelho — é teste de verdade.)
     assert!(
-        trailer.contains("failed=test_triplo_da_soma_das_mensagens"),
-        "o trailer deve registrar só o teste real: {}",
+        trailer.contains("test_triplo_da_soma_das_mensagens"),
+        "o trailer deve registrar o teste real: {}",
         trailer
     );
     assert!(
