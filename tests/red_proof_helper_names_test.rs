@@ -432,3 +432,39 @@ fn test_ph5_barra_nome_desconhecido() {
         out
     );
 }
+
+#[test]
+fn test_ph4_exclui_nome_sem_teste_executavel() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path();
+    fixture_base(dir);
+
+    // Fase 4: um teste real que falha por asserção na árvore anterior e um
+    // teste atrás de feature inexistente — é teste de verdade no conteúdo,
+    // mas o filtro não casa nada (0 testes): não é vermelho, é ausência.
+    // Ele sai do registro com aviso nomeado; nunca vira failed=.
+    write(
+        dir,
+        "tests/regra_test.rs",
+        "fn memoria_com_mensagens() -> Vec<i32> {\n    vec![1, 2, 3]\n}\n\n#[test]\nfn test_soma_basica() {\n    assert_eq!(fixture::somar(1, 2), 3);\n    assert_eq!(memoria_com_mensagens().len(), 3);\n}\n\n#[test]\nfn test_somar_tres_mais_tres() {\n    assert_eq!(fixture::somar(3, 3), 7);\n}\n\n#[test]\n#[cfg(feature = \"nunca\")]\nfn test_sob_feature_inexistente() {\n}\n",
+    );
+    git(dir, &["add", "tests/regra_test.rs"]);
+    let (ok, out) = cccp(dir, &["commit", "-p", "4", "teste da soma errada"]);
+    assert!(ok, "ph4 deve avançar com o vermelho legítimo: {}", out);
+    assert!(
+        out.contains("test_sob_feature_inexistente"),
+        "a exclusão deve ser avisada nomeando o teste: {}",
+        out
+    );
+    let trailer = trailer_of(dir, "HEAD");
+    assert!(
+        trailer.contains("failed=test_somar_tres_mais_tres"),
+        "o trailer registra o vermelho real: {}",
+        trailer
+    );
+    assert!(
+        !trailer.contains("test_sob_feature_inexistente"),
+        "nome sem teste executável NÃO entra no trailer: {}",
+        trailer
+    );
+}
