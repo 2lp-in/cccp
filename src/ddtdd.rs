@@ -709,11 +709,52 @@ pub fn test_run_proves_pass(output: &str, success: bool) -> bool {
         .any(|l| l.contains("test result: ok") && !l.contains("0 passed"))
 }
 
+/// True when a root `Cargo.toml` text declares the `[workspace]` table —
+/// the deterministic workspace signal of cccp#260, read from the manifest
+/// itself (the same idiom as `workspace_member_manifests` in
+/// semver_calc.rs). A manifest that does not parse, or parses without a
+/// top-level `workspace` table, is a single package: `[workspace.dependencies]`
+/// counts (the table exists), while the `workspace = "..."` member pointer
+/// under `[package]` does not (it names somebody else's workspace).
+pub fn manifest_declares_workspace(text: &str) -> bool {
+    let parsed: toml::Value = match toml::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    parsed.get("workspace").and_then(|w| w.as_table()).is_some()
+}
+
+/// True when the repository rooted at `root` declares a workspace in its
+/// root manifest. An unreadable manifest is not a workspace.
+fn root_declares_workspace(root: &Path) -> bool {
+    fs::read_to_string(root.join("Cargo.toml"))
+        .map(|text| manifest_declares_workspace(&text))
+        .unwrap_or(false)
+}
+
+/// Builds the `cargo test` argument vector for one named test: in a
+/// workspace root the run covers the whole workspace (cccp#260 — the
+/// proof re-runs each test in the same universe where it was recorded);
+/// in a single-package repo the vector is exactly the historical one.
+pub fn cargo_test_filter_args(workspace: bool, name: &str) -> Vec<String> {
+    let mut args = vec!["test".to_string()];
+    if workspace {
+        args.push("--workspace".to_string());
+    }
+    args.push("--".to_string());
+    args.push(name.to_string());
+    args
+}
+
 /// Runs a single named test with `cargo test` in `root`; returns true only
-/// when the run proves the test passed (see `test_run_proves_pass`).
+/// when the run proves the test passed (see `test_run_proves_pass`). In a
+/// workspace root the run covers the whole workspace (cccp#260): plain
+/// `cargo test` at a package root never collects member-crate tests, so a
+/// member test would be unprovable green in the phase 5 mirror — and its
+/// phase 4 red would be absence of collection, not execution.
 fn run_single_test(root: &Path, name: &str) -> bool {
     let output = Command::new("cargo")
-        .args(["test", "--", name])
+        .args(cargo_test_filter_args(root_declares_workspace(root), name))
         .current_dir(root)
         .output();
     match output {

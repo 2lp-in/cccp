@@ -118,6 +118,23 @@ Antes de gravar o commit da fase 5, o cccp:
    todos passem**. Qualquer um ainda vermelho → **recusa** com
    `ERR_RED_PROOF_STILL_RED`.
 
+### Universo de execução da família Rust (cccp#260)
+
+A execução via `cargo test` — na prova da fase 4 e no espelho da fase 5 —
+cobre **o mesmo universo em que os testes foram registrados**: quando o
+`Cargo.toml` da raiz declara a tabela `[workspace]`, a execução é
+`cargo test --workspace -- <nome>`; sem `[workspace]` na raiz (pacote
+único), é `cargo test -- <nome>`, inalterado. A detecção é determinística,
+a partir do manifesto da raiz, sem heurística.
+
+Sem isso, num workspace cuja raiz é um pacote, o `cargo test` puro (mesmo
+com `--all-targets`) só coleta os alvos do pacote raiz e os testes de
+crates membros nunca executam: na fase 5 eles seriam reportados como ainda
+vermelhos para sempre (`ERR_RED_PROOF_STILL_RED` sem causa real na árvore),
+e na fase 4 o vermelho deles seria por ausência de coleta, não por
+execução. Os dois lados da prova usam o mesmo executor, então o universo é
+um só: o do registro.
+
 ### Verificação a partir do histórico (CI)
 
 A função pública `verify_red_proof_from_history` recebe a lista de commits da
