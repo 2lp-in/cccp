@@ -85,7 +85,11 @@ Antes de gravar o commit da fase 4, o cccp:
    alterados**:
    - linhas adicionadas com `#[test]` / `#[tokio::test]` seguidas de `fn <nome>`;
    - cabeçalhos de hunk do diff (`@@ ... @@ fn <nome>`) — função que envolve
-     uma alteração (teste modificado).
+     uma alteração (teste modificado);
+   - linhas `fn <nome>` adicionadas.
+   Os nomes extraídos são **candidatos**: só entra no registro o nome que
+   for teste de verdade no conteúdo staged do mesmo arquivo — ver
+   "Nomes da prova: só testes de verdade (cccp#254)".
 2. Se nenhum teste for identificado → **recusa** com
    `ERR_RED_PROOF_NO_TESTS` (fail-fast, GOST §2.3).
 3. Cria um **worktree temporário em HEAD** (a árvore anterior à mudança),
@@ -121,7 +125,10 @@ Antes de gravar o commit da fase 5, o cccp:
    `ERR_RED_PROOF_DIVERGENT`.
 3. Reexecuta, na árvore atual, cada teste listado em `failed=` e **exige que
    todos passem**. Qualquer um ainda vermelho → **recusa** com
-   `ERR_RED_PROOF_STILL_RED`.
+   `ERR_RED_PROOF_STILL_RED`. Nome registrado que não casa nenhum teste da
+   árvore atual é **registro defeituoso** → **recusa** com
+   `ERR_RED_PROOF_UNKNOWN_TEST`, nomeando o registro — ver "Nomes da prova:
+   só testes de verdade (cccp#254)".
 
 ### Universo de execução da família Rust (cccp#260)
 
@@ -253,6 +260,55 @@ Consequências:
 - a fase 5 não muda: ela confere o **registro** — reexecuta os nomes de
   `failed=` e exige todos verdes. O conjunto certo nasce na fase 4, e o
   espelho segue sendo o trailer.
+
+## Nomes da prova: só testes de verdade (cccp#254)
+
+A extração de nomes a partir do diff produz **candidatos**, não testes. O
+cabeçalho de hunk nomeia a função que envolve o início do hunk segundo a
+heurística de contexto do git — dentro de um arquivo de teste, essa função
+é rotineiramente uma **ajudante** (`fn` comum, sem `#[test]`: `level` no
+fera-do-futebol#66, `memoria_com_mensagens` no lauda#314, `unb64` e
+`servidor_falso_com_perfil` no meirinha#27) ou a ajudante em cuja vizinhança
+o teste novo foi inserido (`start_instance_at` no trama#101). Registrar um
+desses nomes no trailer condena o ciclo: o filtro `cargo test -- <nome>`
+não executa teste nenhum para ele, e a conferência da fase 5 o declara
+vermelho para sempre (`ERR_RED_PROOF_STILL_RED` sem causa real na árvore).
+Os quatro tickets — cccp#254, cccp#258, cccp#271, cccp#274 — são **uma raiz
+só**: nome que não é teste entra na prova e não consegue mais sair.
+
+Regras da captura e da conferência:
+
+1. **Nome só entra se for teste de verdade no conteúdo staged**: o nome
+   candidato (das linhas adicionadas com atributo, dos cabeçalhos de hunk
+   ou das linhas `fn` adicionadas) precisa corresponder, **no mesmo
+   arquivo**, a uma `fn` marcada com `#[test]` / `#[tokio::test]` no
+   conteúdo staged daquele arquivo. Função ajudante nunca entra, venha de
+   onde vier o candidato. O teste modificado continua coberto: o cabeçalho
+   de hunk o nomeia e o conteúdo staged confirma o atributo.
+2. **O veredito da execução é classificado, não booleano**: cada execução
+   `cargo test -- <nome>` se classifica em — **passou** (≥ 1 teste
+   executado e verde); **executou e falhou**; **casou só teste ignorado**
+   (sem verde provado, como hoje); **não casou teste nenhum** (processo com
+   sucesso e todas as linhas `test result:` em zero); ou **não executou**
+   (nenhuma linha `test result:` — erro de compilação ou falha do próprio
+   cargo). "Não provou verde" não é sinônimo de "falhou": sem a distinção,
+   o erro de compilação da árvore anterior carimbava `failed=` até com o
+   nome da ajudante (cccp#254).
+3. **Na fase 4, nome que não casa teste nenhum sai do registro**, com aviso
+   nomeado no ato: ele não é um teste executável naquela árvore, e
+   registrá-lo como vermelho fabricaria prova. Se todos os candidatos
+   saírem, a fase 4 recusa com `ERR_RED_PROOF_NO_TESTS` nomeando a causa.
+   O erro de compilação na árvore anterior continua vermelho legítimo
+   **para os testes de verdade** (a API ainda não existe — é o vermelho
+   clássico do DD-TDD).
+4. **Na fase 5, nome registrado que não casa teste nenhum é registro
+   defeituoso**, não teste vermelho: a conferência recusa com
+   `ERR_RED_PROOF_UNKNOWN_TEST` (na família do aceite,
+   `ERR_ACEITE_PROOF_UNKNOWN_TEST`), nomeando o registro defeituoso e o
+   remédio — refazer a fase 4 com a captura corrigida. Registro cunhado por
+   versão anterior, com nome de ajudante no trailer, ganha diagnóstico
+   honesto em vez de vermelho eterno; os nomes que são testes de verdade
+   continuam exigidos verdes, um a um.
 
 ## Fronteiras e decisões
 
